@@ -1,0 +1,52 @@
+# 模拟交易配置
+
+simulation:
+  initial_capital: 100000     # 初始资金 10 万
+  commission_rate: 0.0003     # 手续费万三
+  stamp_duty: 0.001           # 印花税千一（卖出收取）
+  min_commission: 5           # 最低手续费 5 元
+
+position:
+  max_single_position: 0.20   # 单只股票最大仓位 20%
+  max_total_position: 0.90    # 最大总仓位 90%
+  min_cash_ratio: 0.10        # 最低现金比例 10%
+
+risk:
+  stop_loss: 0.08             # 止损线 8%
+  take_profit: 0.30           # 止盈线 30%
+  max_drawdown: 0.15          # 最大回撤 15%
+
+build_strategy:
+  min_probability: 0.70       # 最低上涨概率 70%
+  min_confidence: 0.60        # 最低置信度 60%
+  min_predicted_return: 0.03  # 最低预测涨幅 3%
+
+selection:
+  min_confidence: 0.65        # 选股最低置信度 65%
+  min_probability: 0.70       # 选股最低上涨概率 70%
+  min_predicted_return: 0.05  # 选股最低预期收益 5%
+  max_predicted_return: 0.30  # 选股最高预期收益 30%
+  max_pool_size: 15           # 最大股票池数量 15 只
+  min_pool_size: 8            # 最小股票池数量 8 只
+
+# 股票池 (2026-03-27 更新)
+# 保留：回测准确率≥50% 且 Sharpe>0
+# 新增：从 A 股候选池筛选，置信度≥45%
+stock_pool:
+  # 保留股票 (回测达标)
+  - 600519.SH  # 贵州茅台 - 准确率 60%, Sharpe 0.13
+  - 600036.SH  # 招商银行 - 准确率 80%, Sharpe 6.06
+  - 301308.SZ  # 江波龙 - 准确率 60%, Sharpe 9.04
+  - 000651.SZ  # 格力电器 - 准确率 60%, Sharpe 2.23
+  # 新增股票 (预测筛选)
+  - 300782.SZ  # 卓胜微 - 置信度 67.9%, 预期收益 2.5%
+  - 603986.SH  # 兆易创新 - 置信度 68.5%, 预期收益 2.5%
+  - 601857.SH  # 中国石油 - 置信度 72.3%, 预期收益 1.9%
+  - 601398.SH  # 工商银行 - 置信度 67.9%, 预期收益 1.9%
+  - 603259.SH  # 药明康德 - 置信度 69.4%, 预期收益 1.7%
+  - 600438.SH  # 通威股份 - 置信度 71.6%, 预期收益 1.6%
+
+data:
+  positions_file: data/positions.json
+  trades_file: data/trades.json
+  report_dir: reports/daily

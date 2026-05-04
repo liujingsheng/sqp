@@ -1,0 +1,13 @@
+models/
+cache/
+logs/
+charts/
+archive/
+venv/
+output/
+__pycache__/
+*.db
+*.log
+*.pyc
+.DS_Store
+*.json

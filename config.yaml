@@ -1,0 +1,21 @@
+# 股票量化预测 - 配置文件
+
+data:
+  source: akshare  # akshare | yfinance
+  cache_days: 30
+  cache_dir: ./data
+
+model:
+  sequence_length: 60  # 60 天历史序列
+  forecast_horizon: 15  # 预测 15 天
+
+fusion:
+  weights:
+    sequence: 0.55  # 时序塔权重 (A 股价格序列预测性最强)
+    factor: 0.25    # 因子塔权重 (A 股因子效应弱，降低权重)
+    sentiment: 0.20 # 舆情塔权重
+
+trading:
+  threshold: 0.02   # 2% 阈值触发信号
+  stop_loss: 0.05   # 5% 止损
+  take_profit: 0.10 # 10% 止盈

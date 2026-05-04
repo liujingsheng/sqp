@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>📊 量化交易 v8</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#f5f6fa;color:#2c3e50;padding-bottom:60px}
+.header{background:linear-gradient(135deg,#1a1a2e,#2563eb);color:#fff;padding:16px;text-align:center}
+.header h1{font-size:18px;font-weight:600}
+.header .balance{font-size:24px;font-weight:700;margin-top:8px}
+.header .user-info{font-size:12px;opacity:0.8;margin-top:4px;cursor:pointer}
+.tab-bar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #e5e7eb;display:flex;height:56px;z-index:1000}
+.tab-bar a{flex:1;text-align:center;text-decoration:none;color:#9ca3af;font-size:10px;display:flex;flex-direction:column;justify-content:center}
+.tab-bar a.active{color:#2563eb}
+.tab-bar .icon{font-size:20px;margin-bottom:2px}
+.page{display:none;padding:16px}
+.page.active{display:block}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06)}
+.card h3{font-size:14px;font-weight:600;margin-bottom:12px;color:#374151}
+.btn{background:#2563eb;color:#fff;border:none;padding:12px 24px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;width:100%}
+.btn:active{opacity:0.8}
+.btn-sm{padding:6px 12px;font-size:12px;width:auto}
+.btn-outline{background:transparent;border:1.5px solid #2563eb;color:#2563eb}
+.input{width:100%;padding:12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:16px;margin-bottom:12px}
+.input:focus{outline:none;border-color:#2563eb}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.stat{background:#fff;border-radius:10px;padding:16px;text-align:center}
+.stat .label{font-size:12px;color:#9ca3af;margin-bottom:4px}
+.stat .value{font-size:20px;font-weight:600;color:#1a1a2e}
+.loading{text-align:center;padding:40px;color:#9ca3af}
+.empty{text-align:center;padding:40px;color:#9ca3af;font-size:13px}
+.toast{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.8);color:#fff;padding:12px 24px;border-radius:8px;font-size:13px;z-index:9999;opacity:0;transition:opacity 0.3s;pointer-events:none}
+.toast.show{opacity:1}
+.pred-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
+.pred-item{background:#f9fafb;border-radius:8px;padding:12px 8px;text-align:center}
+.pred-item .day{font-size:10px;color:#666;margin-bottom:4px}
+.pred-item .price{font-size:14px;font-weight:600;margin-bottom:4px}
+.pred-item .change{font-size:10px}
+.pred-item .change.up{color:#ef4444}
+.pred-item .change.down{color:#22c55e}
+.signal{display:inline-block;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:600;margin-top:8px}
+.signal.BUY{background:#fef2f2;color:#dc2626}
+.signal.SELL{background:#dcfce7;color:#16a34a}
+.signal.HOLD{background:#fef3c7;color:#d97706}
+.search-box{position:relative}
+.search-suggest{position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid #e5e7eb;border-radius:8px;max-height:200px;overflow-y:auto;z-index:999;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.1)}
+.search-item{padding:10px 12px;border-bottom:1px solid #f3f4f6;cursor:pointer}
+.search-item:last-child{border-bottom:none}
+.search-item:hover{background:#f5f5f5}
+.auth-form{max-width:360px;margin:0 auto}
+.auth-form .title{font-size:20px;font-weight:600;text-align:center;margin-bottom:24px;color:#1a1a2e}
+.auth-form .switch{text-align:center;margin-top:16px;font-size:13px;color:#2563eb;cursor:pointer}
+.auth-form .error{color:#ef4444;font-size:12px;text-align:center;margin-bottom:12px}
+.setting-item{padding:12px 0;border-bottom:1px solid #f3f4f6;display:flex;justify-content:space-between;align-items:center}
+.setting-item:last-child{border-bottom:none}
+.setting-item .label{font-size:14px}
+.setting-item .value{font-size:13px;color:#666}
+.toggle{width:44px;height:24px;background:#e5e7eb;border-radius:12px;position:relative;cursor:pointer;transition:background 0.2s}
+.toggle.on{background:#2563eb}
+.toggle::after{content:'';width:20px;height:20px;background:#fff;border-radius:50%;position:absolute;top:2px;left:2px;transition:transform 0.2s}
+.toggle.on::after{transform:translateX(20px)}
+.sector-item{display:flex;justify-content:space-between;padding:12px 0;border-bottom:1px solid #f3f4f6}
+.sector-item:last-child{border-bottom:none}
+.sector-item .rank{font-size:12px;color:#9ca3af;width:24px}
+.sector-item .name{flex:1;font-size:13px}
+.sector-item .score{font-size:13px;font-weight:600}
+.sector-item .score.pos{color:#ef4444}
+.sector-item .score.neg{color:#22c55e}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📊 量化交易 v8</h1>
+  <div class="balance" id="header-balance">¥100,000</div>
+  <div class="user-info" id="header-user" onclick="switchTab('user',document.querySelector('.tab-bar a:last-child'))">未登录 👤</div>
+</div>
+
+<!-- 首页 -->
+<div id="home" class="page active">
+  <div class="grid">
+    <div class="stat"><div class="label">股票池</div><div class="value" id="stat-stocks">-</div></div>
+    <div class="stat"><div class="label">持仓数</div><div class="value" id="stat-positions">0</div></div>
+    <div class="stat"><div class="label">总资产</div><div class="value" id="stat-total">¥100k</div></div>
+    <div class="stat"><div class="label">收益率</div><div class="value" id="stat-return">0%</div></div>
+  </div>
+  <div class="card">
+    <h3>🏭 行业轮动 TOP5</h3>
+    <div id="sector-list"></div>
+  </div>
+</div>
+
+<!-- 预测 -->
+<div id="predict" class="page">
+  <div class="card">
+    <h3>🔍 股票预测</h3>
+    <div class="search-box">
+      <input type="text" class="input" id="predict-input" placeholder="输入股票名称或代码" oninput="searchStocks(this.value)" onkeydown="if(event.keyCode===13) doPredict()">
+      <div id="search-suggest" class="search-suggest"></div>
+    </div>
+    <button class="btn" onclick="doPredict()">开始预测</button>
+  </div>
+  <div id="predict-result"></div>
+</div>
+
+<!-- 登录/注册 -->
+<div id="user" class="page">
+  <div id="auth-area">
+    <div class="card auth-form" id="login-form">
+      <div class="title">登录</div>
+      <div class="error" id="auth-error"></div>
+      <input type="text" class="input" id="login-username" placeholder="用户名">
+      <input type="password" class="input" id="login-password" placeholder="密码">
+      <button class="btn" onclick="login()">登录</button>
+      <div class="switch" onclick="showRegister()">还没有账号？注册</div>
+    </div>
+    <div class="card auth-form" id="register-form" style="display:none">
+      <div class="title">注册</div>
+      <div class="error" id="reg-error"></div>
+      <input type="text" class="input" id="reg-username" placeholder="用户名">
+      <input type="password" class="input" id="reg-password" placeholder="密码">
+      <input type="password" class="input" id="reg-confirm" placeholder="确认密码">
+      <button class="btn" onclick="register()">注册</button>
+      <div class="switch" onclick="showLogin()">已有账号？登录</div>
+    </div>
+  </div>
+  <div id="profile-area" style="display:none">
+    <div class="card">
+      <h3>👤 个人信息</h3>
+      <div id="profile-info"></div>
+    </div>
+    <div class="card">
+      <h3>⚙️ 设置</h3>
+      <div class="setting-item"><span class="label">默认策略</span>
+        <select id="setting-strategy" class="input" style="width:140px;padding:6px;margin:0" onchange="saveSettings()">
+          <option value="trend">趋势跟踪</option>
+          <option value="mean_reversion">均值回归</option>
+        </select>
+      </div>
+      <div class="setting-item">
+        <span class="label">通知推送</span>
+        <div class="toggle" id="setting-notify" onclick="toggleNotify()"></div>
+      </div>
+      <div class="setting-item"><span class="label">风险等级</span>
+        <select id="setting-risk" class="input" style="width:140px;padding:6px;margin:0" onchange="saveSettings()">
+          <option value="low">保守</option>
+          <option value="medium">中等</option>
+          <option value="high">激进</option>
+        </select>
+      </div>
+    </div>
+    <button class="btn btn-outline" onclick="logout()" style="margin-top:12px">退出登录</button>
+  </div>
+</div>
+
+<div class="tab-bar">
+  <a href="#home" class="active" onclick="switchTab('home',this);return false;">
+    <span class="icon">📊</span><span>首页</span>
+  </a>
+  <a href="#predict" onclick="switchTab('predict',this);return false;">
+    <span class="icon">🔍</span><span>预测</span>
+  </a>
+  <a href="#user" onclick="switchTab('user',this);return false;">
+    <span class="icon">👤</span><span>我的</span>
+  </a>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var API = '';
+var ALL_STOCKS = [];
+var selectedSymbol = '';
+var stocksLoaded = false;
+var TOKEN = localStorage.getItem('token') || '';
+var USER = JSON.parse(localStorage.getItem('user') || 'null');
+
+(function init() {
+  loadStocks();
+  loadHome();
+  if (TOKEN) checkAuth();
+})();
+
+function loadStocks() {
+  fetch(API + '/api/stocks', { timeout: 5000 })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      ALL_STOCKS = (data && data.stocks) ? data.stocks : [];
+      stocksLoaded = true;
+      document.getElementById('stat-stocks').textContent = ALL_STOCKS.length;
+    })
+    .catch(function(e) {});
+}
+
+function showToast(msg) {
+  var t = document.getElementById('toast');
+  t.textContent = msg; t.className = 'toast show';
+  setTimeout(function(){ t.className = 'toast'; }, 1500);
+}
+
+function switchTab(pageId, el) {
+  document.querySelectorAll('.page').forEach(function(p) { p.className = 'page'; });
+  var target = document.getElementById(pageId);
+  if (target) target.className = 'page active';
+  document.querySelectorAll('.tab-bar a').forEach(function(a) { a.className = ''; });
+  if (el) el.className = 'active';
+  if (pageId === 'home') loadHome();
+  if (pageId === 'user') loadUser();
+  showToast('切换到' + {'home':'首页','predict':'预测','user':'我的'}[pageId]);
+}
+
+function loadHome() {
+  fetch(API + '/api/industry-rotation')
+    .then(function(r){return r.json();})
+    .then(function(rot){
+      var html = ''; var sectors = rot.sector_rankings || [];
+      for (var i = 0; i < Math.min(5, sectors.length); i++) {
+        var r = sectors[i];
+        var cls = r.score >= 0 ? 'pos' : 'neg';
+        var sign = r.score >= 0 ? '+' : '';
+        html += '<div class="sector-item"><span class="rank">' + (i+1) + '</span><span class="name">' + r.sector + '</span><span class="score ' + cls + '">' + sign + r.score.toFixed(1) + '</span></div>';
+      }
+      document.getElementById('sector-list').innerHTML = html || '<div class="empty">暂无数据</div>';
+    }).catch(function(){});
+  updateStats();
+}
+
+function searchStocks(query) {
+  var suggestDiv = document.getElementById('search-suggest');
+  if (!query || query.trim().length < 1) { suggestDiv.style.display = 'none'; return; }
+  if (!stocksLoaded || ALL_STOCKS.length === 0) {
+    suggestDiv.innerHTML = '<div class="search-item" style="text-align:center;color:#999">加载中...</div>';
+    suggestDiv.style.display = 'block'; return;
+  }
+  var matches = []; var q = query.trim();
+  for (var i = 0; i < ALL_STOCKS.length; i++) {
+    var s = ALL_STOCKS[i];
+    if ((s.name && s.name.indexOf(q) >= 0) || (s.code && s.code.indexOf(q) >= 0)) {
+      matches.push(s);
+      if (matches.length >= 10) break;
+    }
+  }
+  if (matches.length === 0) {
+    suggestDiv.innerHTML = '<div class="search-item" style="text-align:center;color:#999">未找到</div>';
+    suggestDiv.style.display = 'block'; return;
+  }
+  var html = '';
+  for (var i = 0; i < matches.length; i++) {
+    var s = matches[i];
+    html += '<div class="search-item" onclick="selectStock(\'' + s.code + '\',\'' + s.name + '\')">';
+    html += '<div class="name">' + s.name + '</div><div class="code">' + s.code + '</div></div>';
+  }
+  suggestDiv.innerHTML = html; suggestDiv.style.display = 'block';
+}
+
+function selectStock(code, name) {
+  document.getElementById('predict-input').value = name + ' (' + code + ')';
+  selectedSymbol = code; document.getElementById('search-suggest').style.display = 'none';
+  showToast('已选择：' + name);
+}
+
+function doPredict() {
+  var input = document.getElementById('predict-input').value.trim();
+  if (!input) { showToast('请输入股票代码或名称'); return; }
+  var symbol = selectedSymbol || input; var div = document.getElementById('predict-result');
+  div.innerHTML = '<div class="loading">预测中...</div>';
+  document.getElementById('search-suggest').style.display = 'none';
+  
+  fetch(API + '/api/predict', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbol: symbol })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (!data || !data.predictions_5d || data.predictions_5d.length === 0) {
+      div.innerHTML = '<div class="empty">暂无预测数据</div>'; return;
+    }
+    var predictions = data.predictions_5d || [];
+    var sigClass = data.signal === 'BUY' ? 'BUY' : (data.signal === 'SELL' ? 'SELL' : 'HOLD');
+    var signalText = data.signal === 'BUY' ? '买入' : (data.signal === 'SELL' ? '卖出' : '持有');
+    var html = '<div class="card">';
+    html += '<h3>📈 ' + (data.symbol || symbol) + '</h3>';
+    html += '<div class="grid" style="margin:12px 0">';
+    html += '<div class="stat"><div class="label">当前价</div><div class="value">¥' + (data.current_price || 0).toFixed(2) + '</div></div>';
+    html += '<div class="stat"><div class="label">置信度</div><div class="value">' + (data.confidence || 0).toFixed(1) + '%</div></div>';
+    html += '</div>';
+    html += '<div style="text-align:center"><span class="signal ' + sigClass + '">' + signalText + '</span></div>';
+    html += '<h3 style="margin-top:16px">未来 5 日预测</h3><div class="pred-grid">';
+    for (var i = 0; i < Math.min(5, predictions.length); i++) {
+      var p = predictions[i]; var price = p.price || 0; var ret = p.return || 0;
+      var retClass = ret >= 0 ? 'up' : 'down'; var sign = ret >= 0 ? '+' : '';
+      html += '<div class="pred-item"><div class="day">D+' + (i+1) + '</div><div class="price" style="color:' + (ret>=0?'#ef4444':'#22c55e') + '">¥' + price.toFixed(2) + '</div><div class="change ' + retClass + '">' + sign + ret.toFixed(1) + '%</div></div>';
+    }
+    html += '</div></div>'; div.innerHTML = html;
+  }).catch(function() { div.innerHTML = '<div class="empty">请求失败</div>'; });
+}
+
+// ====== 用户系统 ======
+
+function showRegister() {
+  document.getElementById('login-form').style.display = 'none';
+  document.getElementById('register-form').style.display = 'block';
+  document.getElementById('auth-error').textContent = '';
+}
+
+function showLogin() {
+  document.getElementById('login-form').style.display = 'block';
+  document.getElementById('register-form').style.display = 'none';
+  document.getElementById('reg-error').textContent = '';
+}
+
+function register() {
+  var username = document.getElementById('reg-username').value.trim();
+  var password = document.getElementById('reg-password').value;
+  var confirm = document.getElementById('reg-confirm').value;
+  
+  if (!username || !password) { document.getElementById('reg-error').textContent = '请填写完整信息'; return; }
+  if (password !== confirm) { document.getElementById('reg-error').textContent = '密码不一致'; return; }
+  if (password.length < 6) { document.getElementById('reg-error').textContent = '密码至少 6 位'; return; }
+  
+  fetch(API + '/api/user/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username, password: password })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (data.success) {
+      TOKEN = data.token; USER = data.user;
+      localStorage.setItem('token', TOKEN);
+      localStorage.setItem('user', JSON.stringify(USER));
+      showToast('✅ 注册成功');
+      loadUser();
+    } else {
+      document.getElementById('reg-error').textContent = data.detail || '注册失败';
+    }
+  })
+  .catch(function(e) {
+    document.getElementById('reg-error').textContent = '网络错误';
+  });
+}
+
+function login() {
+  var username = document.getElementById('login-username').value.trim();
+  var password = document.getElementById('login-password').value;
+  
+  if (!username || !password) { document.getElementById('auth-error').textContent = '请填写完整信息'; return; }
+  
+  fetch(API + '/api/user/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: username, password: password })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (data.success) {
+      TOKEN = data.token; USER = data.user;
+      localStorage.setItem('token', TOKEN);
+      localStorage.setItem('user', JSON.stringify(USER));
+      showToast('✅ 登录成功');
+      loadUser();
+    } else {
+      document.getElementById('auth-error').textContent = data.detail || '登录失败';
+    }
+  })
+  .catch(function(e) {
+    document.getElementById('auth-error').textContent = '网络错误';
+  });
+}
+
+function checkAuth() {
+  fetch(API + '/api/user/profile', {
+    headers: { 'Authorization': 'Bearer ' + TOKEN }
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (data.username) {
+      USER = { username: data.username, config: data.config };
+      localStorage.setItem('user', JSON.stringify(USER));
+      loadUser();
+    } else {
+      TOKEN = ''; localStorage.removeItem('token'); localStorage.removeItem('user');
+    }
+  }).catch(function() {});
+}
+
+function loadUser() {
+  if (USER) {
+    document.getElementById('auth-area').style.display = 'none';
+    document.getElementById('profile-area').style.display = 'block';
+    document.getElementById('header-user').textContent = '👋 ' + USER.username;
+    document.getElementById('profile-info').innerHTML = '<div style="padding:12px 0;font-size:14px">用户名：' + USER.username + '</div>';
+    
+    var cfg = USER.config || {};
+    document.getElementById('setting-strategy').value = cfg.default_strategy || 'trend';
+    var toggle = document.getElementById('setting-notify');
+    if (cfg.notify_enabled !== false) { toggle.className = 'toggle on'; } else { toggle.className = 'toggle'; }
+    document.getElementById('setting-risk').value = cfg.risk_level || 'medium';
+  } else {
+    document.getElementById('auth-area').style.display = 'block';
+    document.getElementById('profile-area').style.display = 'none';
+    document.getElementById('header-user').textContent = '未登录 👤';
+  }
+}
+
+function toggleNotify() {
+  var toggle = document.getElementById('setting-notify');
+  var isOn = toggle.className.indexOf('on') >= 0;
+  toggle.className = isOn ? 'toggle' : 'toggle on';
+  saveSettings();
+}
+
+function saveSettings() {
+  if (!USER || !TOKEN) return;
+  fetch(API + '/api/user/config', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      default_strategy: document.getElementById('setting-strategy').value,
+      notify_enabled: document.getElementById('setting-notify').className.indexOf('on') >= 0,
+      risk_level: document.getElementById('setting-risk').value
+    })
+  }).then(function(r){return r.json();}).then(function(data){
+    if (data.config) { USER.config = data.config; localStorage.setItem('user', JSON.stringify(USER)); }
+  }).catch(function(){});
+}
+
+function logout() {
+  fetch(API + '/api/user/logout', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + TOKEN }
+  }).catch(function(){});
+  TOKEN = ''; USER = null;
+  localStorage.removeItem('token'); localStorage.removeItem('user');
+  loadUser(); showToast('已退出登录');
+}
+
+function updateStats() {
+  var totalValue = 100000;
+  var returnPct = ((totalValue - 100000) / 100000) * 100;
+  document.getElementById('stat-stocks').textContent = ALL_STOCKS.length || 129;
+  document.getElementById('stat-positions').textContent = '0';
+  document.getElementById('stat-total').textContent = '¥' + (totalValue/1000).toFixed(0) + 'k';
+  document.getElementById('stat-return').textContent = (returnPct >= 0 ? '+' : '') + returnPct.toFixed(1) + '%';
+  document.getElementById('header-balance').textContent = '¥' + totalValue.toLocaleString();
+}
+
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('.search-box')) { document.getElementById('search-suggest').style.display = 'none'; }
+});
+</script>
+</body>
+</html>

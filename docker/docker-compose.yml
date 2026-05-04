@@ -1,0 +1,35 @@
+version: '3.8'
+
+services:
+  quant-api:
+    build: .
+    container_name: stock-quant-api
+    ports:
+      - "18099:18099"
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./charts:/app/charts
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+      - PYTHONUNBUFFERED=1
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:18099/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Redis 缓存（可选，需要 docker pull redis）
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: stock-quant-redis
+  #   ports:
+  #     - "16379:6379"
+  #   volumes:
+  #     - redis_data:/data
+  #   restart: unless-stopped
+
+# volumes:
+#   redis_data:

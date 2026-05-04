@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>测试页面</title>
+<style>
+body{font-family:sans-serif;padding:20px}
+.page{display:none;padding:20px;background:#f0f0f0;margin:10px 0;border-radius:8px}
+.page.active{display:block}
+button{padding:10px 20px;margin:5px;font-size:16px}
+#log{background:#fff;padding:10px;margin-top:20px;border-radius:8px;font-size:12px;max-height:200px;overflow-y:auto}
+</style>
+</head>
+<body>
+<h1>微信浏览器测试</h1>
+<div id="log">等待操作...</div>
+
+<div id="page1" class="page active">
+  <h2>页面 1</h2>
+  <p>这是第一个页面的内容</p>
+</div>
+
+<div id="page2" class="page">
+  <h2>页面 2</h2>
+  <p>这是第二个页面的内容</p>
+</div>
+
+<div id="page3" class="page">
+  <h2>页面 3</h2>
+  <p>这是第三个页面的内容</p>
+</div>
+
+<div style="margin-top:20px">
+  <button onclick="go('page1')">去页面 1</button>
+  <button onclick="go('page2')">去页面 2</button>
+  <button onclick="go('page3')">去页面 3</button>
+</div>
+
+<script>
+var logDiv = document.getElementById('log');
+function log(msg) {
+  logDiv.innerHTML = new Date().toLocaleTimeString() + ': ' + msg + '<br>' + logDiv.innerHTML;
+}
+
+log('页面加载完成');
+log('UserAgent: ' + navigator.userAgent.substring(0,50) + '...');
+
+function go(pageId) {
+  log('点击了：' + pageId);
+  
+  // 隐藏所有
+  var pages = document.querySelectorAll('.page');
+  log('找到页面数：' + pages.length);
+  for (var i = 0; i < pages.length; i++) {
+    pages[i].style.display = 'none';
+    pages[i].className = pages[i].className.replace(' active', '');
+  }
+  
+  // 显示目标
+  var target = document.getElementById(pageId);
+  if (target) {
+    log('找到目标页面：' + pageId);
+    target.style.display = 'block';
+    target.className = target.className + ' active';
+    log('切换成功!');
+  } else {
+    log('错误：找不到 ' + pageId);
+  }
+}
+</script>
+</body>
+</html>

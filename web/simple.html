@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>简单测试</title>
+<style>
+.page{display:none;padding:20px;background:#f0f0f0;margin:10px 0}
+.page.active{display:block}
+button{padding:15px 30px;margin:5px;font-size:18px}
+</style>
+</head>
+<body>
+<h1>简单页面切换测试</h1>
+
+<div id="p1" class="page active"><h2>页面 1</h2></div>
+<div id="p2" class="page"><h2>页面 2</h2></div>
+<div id="p3" class="page"><h2>页面 3</h2></div>
+
+<button onclick="show('p1')">页面 1</button>
+<button onclick="show('p2')">页面 2</button>
+<button onclick="show('p3')">页面 3</button>
+
+<script>
+function show(id) {
+  alert('切换到：' + id);
+  var pages = ['p1','p2','p3'];
+  for (var i = 0; i < pages.length; i++) {
+    document.getElementById(pages[i]).style.display = 'none';
+  }
+  document.getElementById(id).style.display = 'block';
+}
+</script>
+</body>
+</html>

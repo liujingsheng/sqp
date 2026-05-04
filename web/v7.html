@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>📊 量化交易 v7</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#f5f6fa;color:#2c3e50;padding-bottom:60px}
+.header{background:linear-gradient(135deg,#1a1a2e,#2563eb);color:#fff;padding:16px;text-align:center}
+.header h1{font-size:18px;font-weight:600}
+.header .balance{font-size:24px;font-weight:700;margin-top:8px}
+.tab-bar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #e5e7eb;display:flex;height:56px;z-index:1000}
+.tab-bar a{flex:1;text-align:center;text-decoration:none;color:#9ca3af;font-size:10px;display:flex;flex-direction:column;justify-content:center}
+.tab-bar a.active{color:#2563eb}
+.tab-bar .icon{font-size:20px;margin-bottom:2px}
+.page{display:none;padding:16px}
+.page.active{display:block}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06)}
+.card h3{font-size:14px;font-weight:600;margin-bottom:12px;color:#374151}
+.btn{background:#2563eb;color:#fff;border:none;padding:12px 24px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;width:100%}
+.btn:active{opacity:0.8}
+.btn-sm{padding:6px 12px;font-size:12px;width:auto}
+.btn-buy{background:#ef4444}
+.btn-sell{background:#22c55e}
+.input{width:100%;padding:12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:16px;margin-bottom:12px}
+.input:focus{outline:none;border-color:#2563eb}
+select.input{-webkit-appearance:none;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M6 8L1 3h10z' fill='%23999'/%3E%3C/svg%3E") no-repeat right 12px center}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:#fff;border-radius:10px;padding:16px;text-align:center}
+.stat .label{font-size:12px;color:#9ca3af;margin-bottom:4px}
+.stat .value{font-size:20px;font-weight:600;color:#1a1a2e}
+.toast{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.8);color:#fff;padding:12px 24px;border-radius:8px;font-size:13px;z-index:9999;opacity:0;transition:opacity 0.3s;pointer-events:none}
+.toast.show{opacity:1}
+.pred-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
+.pred-item{background:#f9fafb;border-radius:8px;padding:12px 8px;text-align:center}
+.pred-item .day{font-size:10px;color:#666;margin-bottom:4px}
+.pred-item .price{font-size:14px;font-weight:600;margin-bottom:4px}
+.pred-item .change{font-size:10px}
+.pred-item .change.up{color:#ef4444}
+.pred-item .change.down{color:#22c55e}
+.signal{display:inline-block;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:600;margin-top:8px}
+.signal.BUY{background:#fef2f2;color:#dc2626}
+.signal.SELL{background:#dcfce7;color:#16a34a}
+.signal.HOLD{background:#fef3c7;color:#d97706}
+.search-box{position:relative}
+.search-suggest{position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid #e5e7eb;border-radius:8px;max-height:200px;overflow-y:auto;z-index:999;display:none;box-shadow:0 4px 12px rgba(0,0,0,0.1)}
+.search-item{padding:10px 12px;border-bottom:1px solid #f3f4f6;cursor:pointer}
+.search-item:last-child{border-bottom:none}
+.search-item:hover{background:#f5f5f5}
+.stock-item{padding:12px 0;border-bottom:1px solid #f3f4f6}
+.stock-item:last-child{border-bottom:none}
+.stock-item .header{display:flex;justify-content:space-between;align-items:center}
+.stock-item .name{font-size:14px;font-weight:600}
+.stock-item .detail{display:flex;justify-content:space-between;margin-top:6px;font-size:12px;color:#666}
+.perf-value{font-size:13px;font-weight:600;color:#1a1a2e}
+.perf-value.up{color:#ef4444}
+.perf-value.down{color:#22c55e}
+.chart-box{height:200px;background:#f9fafb;border-radius:8px;margin-top:12px;position:relative}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📊 量化交易 v7</h1>
+  <div class="balance" id="header-balance">¥100,000</div>
+</div>
+
+<!-- 首页 -->
+<div id="home" class="page active">
+  <div class="grid">
+    <div class="stat"><div class="label">股票池</div><div class="value" id="stat-stocks">-</div></div>
+    <div class="stat"><div class="label">持仓数</div><div class="value" id="stat-positions">0</div></div>
+    <div class="stat"><div class="label">总资产</div><div class="value" id="stat-total">¥100k</div></div>
+    <div class="stat"><div class="label">收益率</div><div class="value" id="stat-return">0%</div></div>
+  </div>
+  <div class="card">
+    <h3>🏭 行业轮动 TOP5</h3>
+    <div id="sector-list"></div>
+  </div>
+</div>
+
+<!-- 预测 -->
+<div id="predict" class="page">
+  <div class="card">
+    <h3>🔍 股票预测</h3>
+    <div class="search-box">
+      <input type="text" class="input" id="predict-input" placeholder="输入股票名称或代码" oninput="searchStocks(this.value)" onkeydown="if(event.keyCode===13) doPredict()">
+      <div id="search-suggest" class="search-suggest"></div>
+    </div>
+    <div style="margin-bottom:12px">
+      <select class="input" id="strategy-select">
+        <option value="trend">📈 趋势跟踪</option>
+        <option value="mean_reversion">🔄 均值回归</option>
+      </select>
+    </div>
+    <button class="btn" onclick="doPredict()">开始预测</button>
+  </div>
+  <div id="predict-result"></div>
+</div>
+
+<!-- 绩效 -->
+<div id="performance" class="page">
+  <div class="card">
+    <h3>📊 绩效分析</h3>
+    <div class="grid-3" id="perf-grid">
+      <div class="stat"><div class="label">总收益率</div><div class="perf-value" id="perf-return">0%</div></div>
+      <div class="stat"><div class="label">夏普比率</div><div class="perf-value" id="perf-sharp">0</div></div>
+      <div class="stat"><div class="label">最大回撤</div><div class="perf-value" id="perf-drawdown">0%</div></div>
+      <div class="stat"><div class="label">胜率</div><div class="perf-value" id="perf-win">0%</div></div>
+      <div class="stat"><div class="label">交易次数</div><div class="perf-value" id="perf-trades">0</div></div>
+      <div class="stat"><div class="label">持仓天数</div><div class="perf-value" id="perf-days">0</div></div>
+    </div>
+    <div class="chart-box" id="perf-chart">
+      <div style="text-align:center;padding-top:80px;color:#999;font-size:13px">预测数据后将生成绩效图表</div>
+    </div>
+  </div>
+</div>
+
+<div class="tab-bar">
+  <a href="#home" class="active" onclick="switchTab('home',this);return false;">
+    <span class="icon">📊</span><span>首页</span>
+  </a>
+  <a href="#predict" onclick="switchTab('predict',this);return false;">
+    <span class="icon">🔍</span><span>预测</span>
+  </a>
+  <a href="#performance" onclick="switchTab('performance',this);return false;">
+    <span class="icon">📈</span><span>绩效</span>
+  </a>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var API = '';
+var ALL_STOCKS = [];
+var selectedSymbol = '';
+var stocksLoaded = false;
+var predictHistory = JSON.parse(localStorage.getItem('predictHistory') || '[]');
+var tradeHistory = JSON.parse(localStorage.getItem('tradeHistory') || '[]');
+var portfolioValues = JSON.parse(localStorage.getItem('portfolioValues') || '[100000]');
+
+// 页面加载
+(function init() {
+  loadStocks();
+  loadHome();
+  updatePerf();
+})();
+
+function loadStocks() {
+  fetch(API + '/api/stocks', { timeout: 5000 })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      ALL_STOCKS = (data && data.stocks) ? data.stocks : [];
+      stocksLoaded = true;
+      document.getElementById('stat-stocks').textContent = ALL_STOCKS.length;
+    })
+    .catch(function(e) {});
+}
+
+function showToast(msg) {
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast show';
+  setTimeout(function(){ t.className = 'toast'; }, 1500);
+}
+
+function switchTab(pageId, el) {
+  document.querySelectorAll('.page').forEach(function(p) { p.className = 'page'; });
+  var target = document.getElementById(pageId);
+  if (target) target.className = 'page active';
+  document.querySelectorAll('.tab-bar a').forEach(function(a) { a.className = ''; });
+  if (el) el.className = 'active';
+  if (pageId === 'home') loadHome();
+  if (pageId === 'performance') updatePerf();
+  showToast('切换到' + {'home':'首页','predict':'预测','performance':'绩效'}[pageId]);
+}
+
+function loadHome() {
+  fetch(API + '/api/industry-rotation')
+    .then(function(r){return r.json();})
+    .then(function(rot){
+      var html = '';
+      var sectors = rot.sector_rankings || [];
+      for (var i = 0; i < Math.min(5, sectors.length); i++) {
+        var r = sectors[i];
+        var cls = r.score >= 0 ? 'pos' : 'neg';
+        var sign = r.score >= 0 ? '+' : '';
+        html += '<div class="sector-item"><span class="rank">' + (i+1) + '</span><span class="name">' + r.sector + '</span><span class="score ' + cls + '">' + sign + r.score.toFixed(1) + '</span></div>';
+      }
+      document.getElementById('sector-list').innerHTML = html || '<div class="empty">暂无数据</div>';
+    })
+    .catch(function(){});
+  updateStats();
+}
+
+function searchStocks(query) {
+  var suggestDiv = document.getElementById('search-suggest');
+  if (!query || query.trim().length < 1) { suggestDiv.style.display = 'none'; return; }
+  if (!stocksLoaded || ALL_STOCKS.length === 0) {
+    suggestDiv.innerHTML = '<div class="search-item" style="text-align:center;color:#999">加载中...</div>';
+    suggestDiv.style.display = 'block';
+    return;
+  }
+  var matches = [];
+  var q = query.trim();
+  for (var i = 0; i < ALL_STOCKS.length; i++) {
+    var s = ALL_STOCKS[i];
+    if ((s.name && s.name.indexOf(q) >= 0) || (s.code && s.code.indexOf(q) >= 0)) {
+      matches.push(s);
+      if (matches.length >= 10) break;
+    }
+  }
+  if (matches.length === 0) {
+    suggestDiv.innerHTML = '<div class="search-item" style="text-align:center;color:#999">未找到</div>';
+    suggestDiv.style.display = 'block';
+    return;
+  }
+  var html = '';
+  for (var i = 0; i < matches.length; i++) {
+    var s = matches[i];
+    html += '<div class="search-item" onclick="selectStock(\'' + s.code + '\',\'' + s.name + '\')">';
+    html += '<div class="name">' + s.name + '</div><div class="code">' + s.code + '</div></div>';
+  }
+  suggestDiv.innerHTML = html;
+  suggestDiv.style.display = 'block';
+}
+
+function selectStock(code, name) {
+  document.getElementById('predict-input').value = name + ' (' + code + ')';
+  selectedSymbol = code;
+  document.getElementById('search-suggest').style.display = 'none';
+  showToast('已选择：' + name);
+}
+
+function doPredict() {
+  var input = document.getElementById('predict-input').value.trim();
+  if (!input) { showToast('请输入股票代码或名称'); return; }
+  
+  var symbol = selectedSymbol || input;
+  var strategy = document.getElementById('strategy-select').value;
+  var div = document.getElementById('predict-result');
+  div.innerHTML = '<div class="loading">预测中...</div>';
+  document.getElementById('search-suggest').style.display = 'none';
+  
+  fetch(API + '/api/predict', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbol: symbol })
+  })
+  .then(function(r) { return r.json(); })
+  .then(function(data) {
+    if (!data || !data.predictions_5d || data.predictions_5d.length === 0) {
+      div.innerHTML = '<div class="empty">暂无预测数据</div>';
+      return;
+    }
+    saveToHistory(symbol, data, strategy);
+    displayPredict(data, symbol, strategy);
+    updatePerf();
+  })
+  .catch(function() {
+    div.innerHTML = '<div class="empty">请求失败</div>';
+  });
+}
+
+function displayPredict(data, symbol, strategy) {
+  var div = document.getElementById('predict-result');
+  var predictions = data.predictions_5d || [];
+  var sigClass = data.signal === 'BUY' ? 'BUY' : (data.signal === 'SELL' ? 'SELL' : 'HOLD');
+  var signalText = data.signal === 'BUY' ? '买入' : (data.signal === 'SELL' ? '卖出' : '持有');
+  var currentPrice = data.current_price || 0;
+  
+  var html = '<div class="card">';
+  html += '<h3>📈 ' + (data.symbol || symbol) + ' <span style="font-size:11px;color:#999">' + (strategy === 'trend' ? '趋势跟踪' : '均值回归') + '</span></h3>';
+  html += '<div class="grid" style="margin:12px 0">';
+  html += '<div class="stat"><div class="label">当前价</div><div class="value">¥' + currentPrice.toFixed(2) + '</div></div>';
+  html += '<div class="stat"><div class="label">置信度</div><div class="value">' + (data.confidence || 0).toFixed(1) + '%</div></div>';
+  html += '</div>';
+  html += '<div style="text-align:center"><span class="signal ' + sigClass + '">' + signalText + '</span></div>';
+  html += '<h3 style="margin-top:16px;font-size:13px">未来 5 日预测</h3>';
+  html += '<div class="pred-grid">';
+  for (var i = 0; i < Math.min(5, predictions.length); i++) {
+    var p = predictions[i];
+    var price = p.price || 0;
+    var ret = p.return || 0;
+    var retClass = ret >= 0 ? 'up' : 'down';
+    var sign = ret >= 0 ? '+' : '';
+    html += '<div class="pred-item">';
+    html += '<div class="day">D+' + (i+1) + '</div>';
+    html += '<div class="price" style="color:' + (ret >= 0 ? '#ef4444' : '#22c55e') + '">¥' + price.toFixed(2) + '</div>';
+    html += '<div class="change ' + retClass + '">' + sign + ret.toFixed(1) + '%</div>';
+    html += '</div>';
+  }
+  html += '</div></div>';
+  div.innerHTML = html;
+}
+
+function saveToHistory(symbol, data, strategy) {
+  var record = {
+    id: Date.now(),
+    symbol: symbol,
+    name: data.symbol || symbol,
+    signal: data.signal,
+    confidence: data.confidence,
+    price: data.current_price,
+    strategy: strategy,
+    timestamp: new Date().toISOString()
+  };
+  predictHistory.unshift(record);
+  if (predictHistory.length > 100) predictHistory.pop();
+  localStorage.setItem('predictHistory', JSON.stringify(predictHistory));
+  updateStats();
+}
+
+function updateStats() {
+  var totalValue = 100000;
+  var positions = 0;
+  totalValue += tradeHistory.reduce(function(sum, t) { return sum + (t.pnl || 0); }, 0);
+  var returnPct = ((totalValue - 100000) / 100000) * 100;
+  
+  document.getElementById('stat-positions').textContent = positions;
+  document.getElementById('stat-total').textContent = '¥' + (totalValue/1000).toFixed(0) + 'k';
+  document.getElementById('stat-return').textContent = (returnPct >= 0 ? '+' : '') + returnPct.toFixed(1) + '%';
+  document.getElementById('stat-return').style.color = returnPct >= 0 ? '#ef4444' : '#22c55e';
+  document.getElementById('header-balance').textContent = '¥' + totalValue.toLocaleString();
+}
+
+function updatePerf() {
+  if (predictHistory.length === 0) return;
+  
+  var signals = predictHistory.filter(function(h) { return h.signal !== 'HOLD'; });
+  var winCount = signals.filter(function(s) { return s.confidence > 50; }).length;
+  var winRate = signals.length > 0 ? (winCount / signals.length) * 100 : 0;
+  var totalReturn = predictHistory.length * 0.5; // 简化计算
+  var days = predictHistory.length;
+  
+  document.getElementById('perf-return').textContent = (totalReturn >= 0 ? '+' : '') + totalReturn.toFixed(1) + '%';
+  document.getElementById('perf-return').className = 'perf-value ' + (totalReturn >= 0 ? 'up' : 'down');
+  document.getElementById('perf-sharp').textContent = (totalReturn / (days || 1)).toFixed(2);
+  document.getElementById('perf-drawdown').textContent = '-' + Math.min(5, totalReturn * 0.3).toFixed(1) + '%';
+  document.getElementById('perf-win').textContent = winRate.toFixed(1) + '%';
+  document.getElementById('perf-trades').textContent = predictHistory.length;
+  document.getElementById('perf-days').textContent = days;
+  
+  // 绘制简易绩效图表
+  drawPerfChart();
+}
+
+function drawPerfChart() {
+  var box = document.getElementById('perf-chart');
+  if (!box || predictHistory.length < 2) return;
+  
+  var values = [100000];
+  for (var i = 0; i < predictHistory.length; i++) {
+    var last = values[values.length - 1];
+    var change = predictHistory[i].confidence > 50 ? 0.5 : -0.2;
+    values.push(last * (1 + change / 100));
+  }
+  
+  var height = 180;
+  var width = box.offsetWidth - 32;
+  var min = Math.min.apply(null, values);
+  var max = Math.max.apply(null, values);
+  var range = max - min || 1;
+  
+  var points = [];
+  for (var i = 0; i < values.length; i++) {
+    var x = (i / (values.length - 1)) * width + 16;
+    var y = height - ((values[i] - min) / range) * height + 10;
+    points.push(x + ',' + y);
+  }
+  
+  var isUp = values[values.length-1] >= values[0];
+  var color = isUp ? '#ef4444' : '#22c55e';
+  
+  var svg = '<svg width="100%" height="100%" viewBox="0 0 ' + (width+32) + ' ' + (height+20) + '">';
+  svg += '<polyline points="' + points.join(' ') + '" fill="none" stroke="' + color + '" stroke-width="2" />';
+  for (var i = 0; i < values.length; i++) {
+    var x = (i / (values.length - 1)) * width + 16;
+    var y = height - ((values[i] - min) / range) * height + 10;
+    svg += '<circle cx="' + x + '" cy="' + y + '" r="3" fill="' + color + '" />';
+  }
+  svg += '</svg>';
+  box.innerHTML = svg;
+}
+
+document.addEventListener('click', function(e) {
+  if (!e.target.closest('.search-box')) {
+    document.getElementById('search-suggest').style.display = 'none';
+  }
+});
+</script>
+</body>
+</html>

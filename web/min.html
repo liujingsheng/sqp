@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>极简测试</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:sans-serif;background:#f5f5f5}
+.tab-bar{position:fixed;bottom:0;left:0;right:0;height:50px;background:#fff;border-top:1px solid #ddd;display:flex}
+.tab-bar a{flex:1;text-align:center;line-height:50px;text-decoration:none;color:#666}
+.tab-bar a.active{color:#007aff;font-weight:bold}
+.page{display:none;padding:20px;padding-bottom:70px}
+.page.active{display:block}
+#log{background:#fff;margin:10px;padding:10px;font-size:12px;max-height:150px;overflow-y:auto}
+</style>
+</head>
+<body>
+
+<div id="page1" class="page active">
+  <h2>页面 1 - 首页</h2>
+  <p>这是首页内容</p>
+</div>
+
+<div id="page2" class="page">
+  <h2>页面 2 - 预测</h2>
+  <p>这是预测页面内容</p>
+</div>
+
+<div id="page3" class="page">
+  <h2>页面 3 - 持仓</h2>
+  <p>这是持仓页面内容</p>
+</div>
+
+<div id="page4" class="page">
+  <h2>页面 4 - 更多</h2>
+  <p>这是更多页面内容</p>
+</div>
+
+<div class="tab-bar">
+  <a href="#1" class="active" onclick="switchPage(1,this);return false;">首页</a>
+  <a href="#2" onclick="switchPage(2,this);return false;">预测</a>
+  <a href="#3" onclick="switchPage(3,this);return false;">持仓</a>
+  <a href="#4" onclick="switchPage(4,this);return false;">更多</a>
+</div>
+
+<div id="log">等待操作...</div>
+
+<script>
+(function(){
+  var log = document.getElementById('log');
+  function addLog(msg){
+    log.innerHTML = new Date().toLocaleTimeString() + ' ' + msg + '<br>' + log.innerHTML;
+  }
+  
+  addLog('页面加载完成');
+  addLog('UA: ' + navigator.userAgent.substring(0,40));
+  
+  window.switchPage = function(num, el){
+    addLog('点击了 tab ' + num);
+    
+    // 隐藏所有页面
+    var pages = document.querySelectorAll('.page');
+    addLog('找到页面数：' + pages.length);
+    for(var i=0; i<pages.length; i++){
+      pages[i].className = 'page';
+    }
+    
+    // 显示目标
+    var target = document.getElementById('page'+num);
+    if(target){
+      target.className = 'page active';
+      addLog('切换到页面 ' + num + ' 成功');
+    }else{
+      addLog('错误：找不到 page'+num);
+    }
+    
+    // 更新 tab 状态
+    var tabs = document.querySelectorAll('.tab-bar a');
+    for(var i=0; i<tabs.length; i++){
+      tabs[i].className = '';
+    }
+    if(el) el.className = 'active';
+  };
+  
+  addLog('switchPage 函数已定义');
+})();
+</script>
+</body>
+</html>

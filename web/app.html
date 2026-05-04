@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>📊 量化交易</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;background:#f5f6fa;color:#2c3e50;padding-bottom:60px}
+.header{background:linear-gradient(135deg,#1a1a2e,#2563eb);color:#fff;padding:16px;text-align:center}
+.header h1{font-size:18px;font-weight:600}
+.header .balance{font-size:24px;font-weight:700;margin-top:8px}
+.tab-bar{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #e5e7eb;display:flex;height:56px;z-index:1000}
+.tab-bar a{flex:1;text-align:center;text-decoration:none;color:#9ca3af;font-size:10px;display:flex;flex-direction:column;justify-content:center}
+.tab-bar a.active{color:#2563eb}
+.tab-bar .icon{font-size:20px;margin-bottom:2px}
+.page{display:none;padding:16px}
+.page.active{display:block}
+.card{background:#fff;border-radius:12px;padding:16px;margin-bottom:12px;box-shadow:0 1px 3px rgba(0,0,0,0.06)}
+.card h3{font-size:14px;font-weight:600;margin-bottom:12px;color:#374151}
+.btn{background:#2563eb;color:#fff;border:none;padding:12px 24px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;width:100%}
+.btn:active{opacity:0.8}
+.input{width:100%;padding:12px;border:1.5px solid #e5e7eb;border-radius:8px;font-size:16px;margin-bottom:12px}
+.input:focus{outline:none;border-color:#2563eb}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.stat{background:#fff;border-radius:10px;padding:16px;text-align:center}
+.stat .label{font-size:12px;color:#9ca3af;margin-bottom:4px}
+.stat .value{font-size:20px;font-weight:600;color:#1a1a2e}
+.loading{text-align:center;padding:40px;color:#9ca3af}
+.empty{text-align:center;padding:40px;color:#9ca3af;font-size:13px}
+.toast{position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.8);color:#fff;padding:12px 24px;border-radius:8px;font-size:13px;z-index:9999;opacity:0;transition:opacity 0.3s;pointer-events:none}
+.toast.show{opacity:1}
+.pred-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-top:12px}
+.pred-item{background:#f9fafb;border-radius:8px;padding:12px 8px;text-align:center}
+.pred-item .day{font-size:10px;color:#666;margin-bottom:4px}
+.pred-item .price{font-size:14px;font-weight:600;color:#1a1a2e;margin-bottom:4px}
+.pred-item .change{font-size:10px}
+.pred-item .change.up{color:#22c55e}
+.pred-item .change.down{color:#ef4444}
+.signal{display:inline-block;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:600;margin-top:8px}
+.signal.BUY{background:#dcfce7;color:#16a34a}
+.signal.SELL{background:#fef2f2;color:#dc2626}
+.signal.HOLD{background:#fef3c7;color:#d97706}
+.sector-item{display:flex;justify-content:space-between;padding:12px 0;border-bottom:1px solid #f3f4f6}
+.sector-item:last-child{border-bottom:none}
+.sector-item .rank{font-size:12px;color:#9ca3af;width:24px}
+.sector-item .name{flex:1;font-size:13px}
+.sector-item .score{font-size:13px;font-weight:600}
+.sector-item .score.pos{color:#ef4444}
+.sector-item .score.neg{color:#22c55e}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>📊 量化交易</h1>
+  <div class="balance" id="header-balance">¥100,000</div>
+</div>
+
+<!-- 首页 -->
+<div id="home" class="page active">
+  <div class="grid">
+    <div class="stat"><div class="label">股票池</div><div class="value" id="stat-stocks">129</div></div>
+    <div class="stat"><div class="label">模型数</div><div class="value" id="stat-models">136</div></div>
+    <div class="stat"><div class="label">持仓数</div><div class="value" id="stat-positions">0</div></div>
+    <div class="stat"><div class="label">今日信号</div><div class="value" id="stat-signals">-</div></div>
+  </div>
+  <div class="card" style="margin-top:12px">
+    <h3>🏭 行业轮动 TOP5</h3>
+    <div id="sector-list"></div>
+  </div>
+</div>
+
+<!-- 预测 -->
+<div id="predict" class="page">
+  <div class="card">
+    <h3>🔍 股票预测</h3>
+    <div style="position:relative">
+      <input type="text" class="input" id="predict-input" placeholder="输入股票名称或代码" oninput="searchStocks(this.value)" onkeydown="if(event.keyCode===13) doPredict()">
+      <div id="search-suggest" style="position:absolute;top:100%;left:0;right:0;background:#fff;border:1px solid #e5e7eb;border-radius:8px;max-height:200px;overflow-y:auto;z-index:999;display:none"></div>
+    </div>
+    <button class="btn" onclick="doPredict()">开始预测</button>
+  </div>
+  <div id="predict-result"></div>
+</div>
+
+<!-- 持仓 -->
+<div id="portfolio" class="page">
+  <div class="card">
+    <h3>💰 我的持仓</h3>
+    <div id="portfolio-list" class="empty">暂无持仓</div>
+  </div>
+</div>
+
+<!-- 行业 -->
+<div id="industry" class="page">
+  <div class="card">
+    <h3>🏭 行业轮动排名</h3>
+    <div id="industry-list"></div>
+  </div>
+</div>
+
+<!-- 更多 -->
+<div id="more" class="page">
+  <div class="card">
+    <h3>📋 功能列表</h3>
+    <div class="grid">
+      <div class="stat" onclick="showToast('开发中...')" style="cursor:pointer"><div class="label">策略回测</div><div class="value">🧪</div></div>
+      <div class="stat" onclick="showToast('开发中...')" style="cursor:pointer"><div class="label">风控设置</div><div class="value">🛡️</div></div>
+      <div class="stat" onclick="showToast('开发中...')" style="cursor:pointer"><div class="label">系统监控</div><div class="value">🖥️</div></div>
+      <div class="stat" onclick="showToast('开发中...')" style="cursor:pointer"><div class="label">关于</div><div class="value">ℹ️</div></div>
+    </div>
+  </div>
+</div>
+
+<div class="tab-bar">
+  <a href="#home" class="active" onclick="switchTab('home',this);return false;">
+    <span class="icon">📊</span><span>首页</span>
+  </a>
+  <a href="#predict" onclick="switchTab('predict',this);return false;">
+    <span class="icon">🔍</span><span>预测</span>
+  </a>
+  <a href="#portfolio" onclick="switchTab('portfolio',this);return false;">
+    <span class="icon">💰</span><span>持仓</span>
+  </a>
+  <a href="#industry" onclick="switchTab('industry',this);return false;">
+    <span class="icon">🏭</span><span>行业</span>
+  </a>
+  <a href="#more" onclick="switchTab('more',this);return false;">
+    <span class="icon">☰</span><span>更多</span>
+  </a>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var API = '';
+var ALL_STOCKS = [];
+var selectedSymbol = '';
+
+// 加载股票列表
+fetch(API + '/api/stocks').then(function(r){return r.json();}).then(function(list){
+  ALL_STOCKS = list || [];
+}).catch(function(){});
+
+function showToast(msg) {
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast show';
+  setTimeout(function(){ t.className = 'toast'; }, 1500);
+}
+
+function searchStocks(query) {
+  var suggestDiv = document.getElementById('search-suggest');
+  if (!query || query.length < 1) {
+    suggestDiv.style.display = 'none';
+    return;
+  }
+  var q = query.toUpperCase();
+  var matches = [];
+  for (var i = 0; i < ALL_STOCKS.length; i++) {
+    var s = ALL_STOCKS[i];
+    if (s.name.indexOf(query) >= 0 || s.code.toUpperCase().indexOf(q) >= 0 || s.pinyin && s.pinyin.toUpperCase().indexOf(q) >= 0) {
+      matches.push(s);
+      if (matches.length >= 10) break;
+    }
+  }
+  if (matches.length === 0) {
+    suggestDiv.style.display = 'none';
+    return;
+  }
+  var html = '';
+  for (var i = 0; i < matches.length; i++) {
+    var s = matches[i];
+    html += '<div style="padding:10px 12px;border-bottom:1px solid #f3f4f6;cursor:pointer;font-size:13px" onclick="selectStock(\'' + s.code + '\',\'' + s.name + '\')"><span style="font-weight:600">' + s.name + '</span> <span style="color:#999">(' + s.code + ')</span></div>';
+  }
+  suggestDiv.innerHTML = html;
+  suggestDiv.style.display = 'block';
+}
+
+function selectSymbol(code, name) {
+  document.getElementById('predict-input').value = name + ' (' + code + ')';
+  selectedSymbol = code;
+  document.getElementById('search-suggest').style.display = 'none';
+}
+
+function switchTab(pageId, el) {
+  // 隐藏所有页面
+  var pages = document.querySelectorAll('.page');
+  for (var i = 0; i < pages.length; i++) {
+    pages[i].className = 'page';
+  }
+  // 显示目标页面
+  var target = document.getElementById(pageId);
+  if (target) {
+    target.className = 'page active';
+  }
+  // 更新 tab 状态
+  var tabs = document.querySelectorAll('.tab-bar a');
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].className = '';
+  }
+  if (el) el.className = 'active';
+  // 加载数据
+  if (pageId === 'home') loadHome();
+  if (pageId === 'predict') {
+    setTimeout(function(){
+      var inp = document.getElementById('predict-input');
+      if (inp) inp.focus();
+    }, 100);
+  }
+  if (pageId === 'portfolio') loadPortfolio();
+  if (pageId === 'industry') loadIndustry();
+  showToast('切换到' + {'home':'首页','predict':'预测','portfolio':'持仓','industry':'行业','more':'更多'}[pageId]);
+}
+
+function loadHome() {
+  fetch(API + '/api/status').then(function(r){return r.json();}).then(function(s){
+    document.getElementById('stat-stocks').textContent = s.stocks_in_pool || 129;
+    document.getElementById('stat-models').textContent = s.models_trained || 136;
+    document.getElementById('header-balance').textContent = '¥' + (s.account_balance || 100000).toLocaleString();
+  }).catch(function(){});
+  
+  fetch(API + '/api/industry-rotation').then(function(r){return r.json();}).then(function(rot){
+    var html = '';
+    var sectors = rot.sector_rankings || [];
+    for (var i = 0; i < Math.min(5, sectors.length); i++) {
+      var r = sectors[i];
+      var cls = r.score >= 0 ? 'pos' : 'neg';
+      var sign = r.score >= 0 ? '+' : '';
+      html += '<div class="sector-item"><span class="rank">' + (i+1) + '</span><span class="name">' + r.sector + '</span><span class="score ' + cls + '">' + sign + r.score.toFixed(1) + '</span></div>';
+    }
+    document.getElementById('sector-list').innerHTML = html || '<div class="empty">暂无数据</div>';
+  }).catch(function(){
+    document.getElementById('sector-list').innerHTML = '<div class="empty">加载失败</div>';
+  });
+}
+
+function doPredict() {
+  var input = document.getElementById('predict-input').value.trim();
+  if (!input) {
+    showToast('请输入股票代码或名称');
+    return;
+  }
+  var div = document.getElementById('predict-result');
+  div.innerHTML = '<div class="loading">预测中...</div>';
+  document.getElementById('search-suggest').style.display = 'none';
+  
+  // 使用选中的代码，或尝试匹配
+  var symbol = selectedSymbol || input;
+  if (!symbol.match(/^(SH|SZ|sh|sz)?[0-9]{6}\.(SH|SZ)$/)) {
+    // 尝试从股票列表匹配
+    for (var i = 0; i < ALL_STOCKS.length; i++) {
+      var s = ALL_STOCKS[i];
+      if (s.name.indexOf(input) >= 0 || s.code.indexOf(input.replace(/[^0-9]/g,'')) >= 0) {
+        symbol = s.code;
+        break;
+      }
+    }
+  }
+  
+  fetch(API + '/api/predict', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbol: symbol })
+  })
+  .then(function(r){return r.json();})
+  .then(function(data){
+    if (!data || !data.predictions_5d || data.predictions_5d.length === 0) {
+      div.innerHTML = '<div class="empty">暂无预测数据<br><span style="color:#999;font-size:12px">请检查股票是否在股票池中 (129 只)</span></div>';
+      return;
+    }
+    var sigClass = data.signal === 'BUY' ? 'BUY' : (data.signal === 'SELL' ? 'SELL' : 'HOLD');
+    var html = '<div class="card">';
+    html += '<h3>📈 ' + (data.symbol || symbol) + '</h3>';
+    html += '<div class="grid" style="margin:12px 0">';
+    html += '<div class="stat"><div class="label">当前价</div><div class="value">¥' + (data.current_price || 0).toFixed(2) + '</div></div>';
+    html += '<div class="stat"><div class="label">置信度</div><div class="value">' + (data.confidence || 0).toFixed(1) + '%</div></div>';
+    html += '</div>';
+    html += '<div style="text-align:center"><span class="signal ' + sigClass + '">' + (data.signal || 'HOLD') + '</span></div>';
+    html += '<h3 style="margin-top:16px">未来 5 日预测</h3>';
+    html += '<div class="pred-grid">';
+    for (var i = 0; i < Math.min(5, data.predictions_5d.length); i++) {
+      var p = data.predictions_5d[i];
+      var price = p.price || 0;
+      var ret = p.return || 0;
+      var retClass = ret >= 0 ? 'up' : 'down';
+      var sign = ret >= 0 ? '+' : '';
+      html += '<div class="pred-item">';
+      html += '<div class="day">D+' + (i+1) + '</div>';
+      html += '<div class="price">¥' + price.toFixed(2) + '</div>';
+      html += '<div class="change ' + retClass + '">' + sign + ret.toFixed(1) + '%</div>';
+      html += '</div>';
+    }
+    html += '</div></div>';
+    div.innerHTML = html;
+  })
+  .catch(function(){
+    div.innerHTML = '<div class="empty">请求失败<div class="btn" onclick="doPredict()" style="margin-top:12px;padding:8px">重试</div></div>';
+  });
+}
+
+function loadPortfolio() {
+  var div = document.getElementById('portfolio-list');
+  div.innerHTML = '<div class="loading">加载中...</div>';
+  fetch(API + '/api/portfolio').then(function(r){return r.json();}).then(function(data){
+    if (!data || !data.positions || data.positions.length === 0) {
+      div.innerHTML = '<div class="empty">暂无持仓</div>';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < data.positions.length; i++) {
+      var p = data.positions[i];
+      var pnl = (p.current_price - p.cost_price) * p.quantity;
+      var pnlClass = pnl >= 0 ? 'up' : 'down';
+      var sign = pnl >= 0 ? '+' : '';
+      html += '<div class="sector-item">';
+      html += '<div><div style="font-weight:600">' + p.symbol + '</div><div style="font-size:11px;color:#999">' + p.quantity + '股</div></div>';
+      html += '<div style="text-align:right"><div style="font-weight:600">¥' + pnl.toFixed(2) + '</div><div style="font-size:11px;color:#999">¥' + p.current_price.toFixed(2) + '</div></div>';
+      html += '</div>';
+    }
+    div.innerHTML = html;
+  }).catch(function(){
+    div.innerHTML = '<div class="empty">加载失败</div>';
+  });
+}
+
+function loadIndustry() {
+  var div = document.getElementById('industry-list');
+  div.innerHTML = '<div class="loading">加载中...</div>';
+  fetch(API + '/api/industry-rotation').then(function(r){return r.json();}).then(function(rot){
+    var html = '';
+    var sectors = rot.sector_rankings || [];
+    for (var i = 0; i < sectors.length; i++) {
+      var r = sectors[i];
+      var cls = r.score >= 0 ? 'pos' : 'neg';
+      var sign = r.score >= 0 ? '+' : '';
+      html += '<div class="sector-item"><span class="rank">' + (i+1) + '</span><span class="name">' + r.sector + '</span><span class="score ' + cls + '">' + sign + r.score.toFixed(1) + '</span></div>';
+    }
+    div.innerHTML = html || '<div class="empty">暂无数据</div>';
+  }).catch(function(){
+    div.innerHTML = '<div class="empty">加载失败</div>';
+  });
+}
+
+// 点击页面其他地方关闭搜索建议
+document.addEventListener('click', function(e) {
+  if (e.target.id !== 'predict-input') {
+    document.getElementById('search-suggest').style.display = 'none';
+  }
+});
+
+// 初始化
+loadHome();
+</script>
+</body>
+</html>

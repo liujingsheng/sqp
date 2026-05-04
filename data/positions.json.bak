@@ -1,0 +1,30 @@
+{
+  "600519.SH": {
+    "symbol": "600519.SH",
+    "name": "贵州茅台",
+    "quantity": 100,
+    "avg_cost": 1416.02,
+    "current_price": 1416.02,
+    "market_value": 141602.0,
+    "pnl": 0.0,
+    "pnl_percent": 0.0,
+    "first_buy_time": "2026-03-27 17:26:30",
+    "last_update_time": "2026-03-27 17:40:00",
+    "unrealized_pnl": 0.0,
+    "last_update": "2026-03-27 18:21:50"
+  },
+  "000858.SZ": {
+    "symbol": "000858.SZ",
+    "name": "五粮液",
+    "quantity": 200,
+    "avg_cost": 102.65,
+    "current_price": 102.65,
+    "market_value": 20530.0,
+    "pnl": 0.0,
+    "pnl_percent": 0.0,
+    "first_buy_time": "2026-03-27 17:26:30",
+    "last_update_time": "2026-03-27 17:40:00",
+    "unrealized_pnl": 0.0,
+    "last_update": "2026-03-27 18:21:50"
+  }
+}
