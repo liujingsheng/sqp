@@ -979,6 +979,121 @@ class SequenceTower:
 
         self.is_trained = True
 
+    def finetune(self, df: pd.DataFrame, epochs: int = 20, lr: float = 0.0003):
+        """
+        增量微调 — 用最新数据更新已有模型
+
+        在训练好的模型基础上，用最新数据做小学习率微调
+        保留旧知识的同时适应新市场风格
+
+        Args:
+            df: 新数据 DataFrame
+            epochs: 微调轮数（从头训的1/3-1/5）
+            lr: 学习率（比训练时小10倍）
+        """
+        if not self.is_trained or self.model is None:
+            print("⚠️ 模型未训练, 退回到完整训练")
+            return self.train(df, epochs=epochs * 3, learning_rate=lr * 10)
+
+        import torch
+        from torch.utils.data import DataLoader, TensorDataset
+
+        print(f"开始增量微调...")
+        print(f"  基础模型: {self.model.__class__.__name__}")
+        print(f"  特征维度: {self.feature_size}")
+        print(f"  Epochs: {epochs}, 学习率: {lr}")
+
+        # 提取特征
+        features = self.extract_features(df)
+        close = df['close'].values
+
+        # 构建序列
+        X, y = [], []
+        for i in range(len(features) - self.sequence_length - self.forecast_horizon + 1):
+            X.append(features[i:i + self.sequence_length])
+            y.append(close[i + self.sequence_length:i + self.sequence_length + self.forecast_horizon])
+
+        if len(X) < 10:
+            print(f"  样本不足 ({len(X)}), 跳过微调")
+            return
+
+        X = np.array(X, dtype=np.float32)
+        y = np.array(y, dtype=np.float32)
+
+        # 特征归一化（复用旧参数或更新）
+        if self.feat_mean is None:
+            self.feat_mean = X.mean(axis=(0, 1), keepdims=True)
+            self.feat_std = X.std(axis=(0, 1), keepdims=True) + 1e-8
+        X_norm = (X - self.feat_mean) / self.feat_std
+
+        if self.price_mean is None:
+            self.price_mean = y[:, 0].mean()
+            self.price_std = y[:, 0].std() + 1e-8
+        y_norm = (y - self.price_mean) / self.price_std
+
+        # 数据加载
+        X_t = torch.FloatTensor(X_norm).to(self.device)
+        y_t = torch.FloatTensor(y_norm).to(self.device)
+
+        val_size = max(1, int(len(X_t) * 0.1))
+        val_start = len(X_t) - val_size
+
+        train_dataset = TensorDataset(X_t[:val_start], y_t[:val_start])
+        train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True)
+
+        # 优化器（保持已有模型参数）
+        self.model.train()
+        self.model.to(self.device)
+
+        optimizer = torch.optim.AdamW(
+            self.model.parameters(), lr=lr, weight_decay=1e-5
+        )
+        criterion = nn.MSELoss()
+
+        best_val = float('inf')
+        patience = 0
+
+        for epoch in range(epochs):
+            total_loss = 0
+            n_batches = 0
+
+            for batch_X, batch_y in train_loader:
+                optimizer.zero_grad()
+                pred, _ = self.model(batch_X)
+                loss = criterion(pred, batch_y)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), 0.5)
+                optimizer.step()
+                total_loss += loss.item()
+                n_batches += 1
+
+            avg_loss = total_loss / max(n_batches, 1)
+
+            # 验证
+            if val_start < len(X_t):
+                self.model.eval()
+                with torch.no_grad():
+                    val_pred, _ = self.model(X_t[val_start:])
+                    val_loss = criterion(val_pred, y_t[val_start:]).item()
+                self.model.train()
+
+                if val_loss < best_val:
+                    best_val = val_loss
+                    patience = 0
+                else:
+                    patience += 1
+                    if patience >= 3:
+                        if (epoch + 1) % 5 == 0:
+                            print(f"  Epoch {epoch+1}/{epochs} | Loss: {avg_loss:.6f} | Val: {val_loss:.6f} (早停)")
+                        break
+
+            if (epoch + 1) % 5 == 0 or epoch == 0:
+                print(f"  Epoch {epoch+1}/{epochs} | Loss: {avg_loss:.6f} "
+                      + (f"| Val: {best_val:.6f}" if best_val < float('inf') else ""))
+
+        self.model.eval()
+        print(f"  ✅ 微调完成 ({epoch+1}/{epochs} epoch)")
+
     def predict(self, df: pd.DataFrame) -> Tuple[np.ndarray, float]:
         """
         使用训练好的模型进行预测 (torch 可选)
@@ -1032,6 +1147,77 @@ class SequenceTower:
         confidence = self._calculate_confidence(df, attention_weights)
 
         return predicted_prices, confidence
+
+    def detect_market_regime(self, df: pd.DataFrame) -> str:
+        """
+        检测当前市场状态（决策辅助）
+
+        Returns:
+            'trend_up', 'trend_down', 'sideways', 'volatile'
+        """
+        close = df['close'].values
+        if len(close) < 60:
+            return 'sideways'
+
+        ret_20d = pd.Series(close).pct_change(20).fillna(0).values
+        ret_60d = pd.Series(close).pct_change(60).fillna(0).values
+        vol_20 = pd.Series(close).pct_change().rolling(20).std().fillna(0).values
+        vol_60 = pd.Series(close).pct_change().rolling(60).std().fillna(0).values
+
+        r20 = ret_20d[-1]
+        r60 = ret_60d[-1]
+        v20 = max(vol_20[-1], 1e-4)
+        v60 = max(vol_60[-1], 1e-4)
+
+        vol_ratio = v20 / v60
+
+        if vol_ratio > 1.5 and abs(r20) < 0.02:
+            return 'volatile'
+        if r60 > 0.05 and r20 > 0:
+            return 'trend_up'
+        if r60 < -0.05 and r20 < 0:
+            return 'trend_down'
+        return 'sideways'
+
+    def predict_with_regime(self, df: pd.DataFrame) -> dict:
+        """
+        带市场状态的高级预测
+
+        震荡市：提高置信度要求，降低交易频率
+        趋势市：正常输出
+
+        Returns:
+            dict with predicted_prices, confidence, regime, signal
+        """
+        pred, conf = self.predict(df)
+        regime = self.detect_market_regime(df)
+
+        close = df['close'].values
+        cp = close[-1] if len(close) > 0 else 1.0
+        pred_ret = (pred[-1] - cp) / cp
+
+        adjustments = {
+            'trend_up': {'min_return': 0.01, 'min_conf': 0.40},
+            'trend_down': {'min_return': -0.01, 'min_conf': 0.40},
+            'sideways': {'min_return': 0.02, 'min_conf': 0.65},
+            'volatile': {'min_return': 0.03, 'min_conf': 0.70},
+        }
+        adj = adjustments.get(regime, adjustments['sideways'])
+
+        if pred_ret > adj['min_return'] and conf >= adj['min_conf']:
+            signal = 'BUY'
+        elif pred_ret < -adj['min_return'] and conf >= adj['min_conf']:
+            signal = 'SELL'
+        else:
+            signal = 'HOLD'
+
+        return {
+            'predicted_prices': [float(f'{p:.2f}') for p in pred],
+            'predicted_return': float(f'{pred_ret:.4f}'),
+            'confidence': float(f'{conf:.3f}'),
+            'regime': regime,
+            'signal': signal,
+        }
 
     def _statistical_predict(self, df: pd.DataFrame) -> Tuple[np.ndarray, float]:
         """

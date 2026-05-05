@@ -77,23 +77,54 @@ def retrain_batch():
     print(f"  本轮: {done}成功, {failed}失败 | 总进度: {state['progress']}/{len(models)}")
 
 
-def daily_train():
-    """每日增量训练"""
-    print(f"[{datetime.now()}] 开始每日增量训练...")
-    state_file = Path(__file__).parent / 'data' / 'retrain_state.json'
-    state = {}
-    if state_file.exists():
-        try:
-            with open(state_file) as f:
-                state = json.load(f)
-        except:
-            pass
+def daily_finetune():
+    """每日增量微调 — 用最新数据更新所有模型"""
+    print(f"[{datetime.now()}] 开始每日增量微调...")
 
-    if state.get('done'):
-        print("  全量重训已完成，执行正常增量训练")
-        # TODO: 正常训练流程
-    else:
-        print("  全量重训进行中，增量训练跳过")
+    sys.path.insert(0, str(Path(__file__).parent))
+    from core.data_pipeline import DataPipeline
+    from src.sequence_tower import SequenceTower
+    from src.retrain_all import get_model_list
+    import warnings
+    warnings.filterwarnings('ignore')
+
+    models = get_model_list()
+    print(f"  待微调: {len(models)} 只股票")
+
+    done = 0
+    failed = 0
+    pipe = DataPipeline()
+
+    for m in models:
+        try:
+            # 用最近300天数据微调
+            df = pipe.full_pipeline(m['symbol'], days=350, add_context=True)
+            if df is None or len(df) < 60:
+                failed += 1
+                continue
+
+            tower = SequenceTower(feature_size=35)
+            load_ok = tower.load(m['path'])
+            if not load_ok:
+                failed += 1
+                continue
+
+            # 只用最后60天（最新数据）微调
+            recent = df.iloc[-80:].reset_index(drop=True)
+            tower.finetune(recent, epochs=10, lr=0.0003)
+
+            # 保存更新后的模型
+            tower.save(m['path'])
+            done += 1
+
+            if (done + failed) % 10 == 0:
+                print(f"  进度: {done}+{failed}/{len(models)}")
+
+        except Exception as e:
+            failed += 1
+            continue
+
+    print(f"  微调完成: {done}成功, {failed}失败/跳过")
     print(f"[{datetime.now()}] 完成")
 
 
@@ -122,17 +153,17 @@ def health_check():
 
 
 # 配置定时任务
-schedule.every().day.at("02:00").do(retrain_batch)       # 每日2:00 重训
-schedule.every().day.at("20:00").do(daily_train)          # 每日20:00 增量训练
+schedule.every().day.at("02:00").do(retrain_batch)       # 每日2:00 全量重训
 schedule.every().day.at("02:30").do(cleanup_old_data)     # 每日2:30 清理
+schedule.every().day.at("20:00").do(daily_finetune)       # 每日20:00 微调
 schedule.every(60).minutes.do(health_check)               # 每60分钟健康检查
 
 if __name__ == '__main__':
-    print("🤖 定时任务调度器 v2")
+    print("🤖 定时任务调度器 v3")
     print("任务列表:")
-    print("  - 每日 02:00: 模型重训 (5只/次)")
+    print("  - 每日 02:00: 全量重训 (5只/次, 循环至全部完成)")
     print("  - 每日 02:30: 数据清理")
-    print("  - 每日 20:00: 增量训练")
+    print("  - 每日 20:00: 增量微调 (全部模型)")
     print("  - 每 60 分钟：健康检查")
 
     while True:
