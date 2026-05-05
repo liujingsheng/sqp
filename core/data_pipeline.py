@@ -298,13 +298,178 @@ class DataPipeline:
                (X[train_end:val_end], y[train_end:val_end]), \
                (X[val_end:], y[val_end:])
 
-    def full_pipeline(self, symbol: str, days: int = 500) -> Optional[pd.DataFrame]:
-        """完整流水线：加载 → 清洗 → 技术指标 → 标签"""
+    @staticmethod
+    def _infer_exchange(symbol: str) -> str:
+        """从股票代码推断交易所"""
+        code = symbol.strip().upper().replace('.SH', '').replace('.SZ', '')
+        if code.startswith(('60', '688', '689')):
+            return 'SH'
+        if code.startswith(('00', '30', '002', '003', '300', '301', '399')):
+            return 'SZ'
+        return 'SZ'  # 默认深交所
+
+    @staticmethod
+    def _infer_industry_group(symbol: str) -> str:
+        """从股票代码推断所属行业（简化版）
+        使用常见行业龙头映射 + 代码库匹配
+        """
+        code = symbol.strip().upper().replace('.SH', '').replace('.SZ', '')
+        # 行业映射规则
+        industry_stocks = {
+            # 用已知龙头反推行业
+            '600519': '白酒', '000858': '白酒', '000568': '白酒', '600809': '白酒', '002304': '白酒',
+            '300750': '新能源', '002594': '新能源', '601012': '新能源', '300274': '新能源', '688599': '新能源',
+            '600276': '医药', '300760': '医药', '000538': '医药', '300015': '医药', '002007': '医药',
+            '601318': '金融', '600036': '金融', '601166': '金融', '600030': '金融', '601398': '金融',
+            '002475': '消费电子', '002241': '消费电子', '600745': '消费电子', '601138': '消费电子',
+            '000333': '家电', '000651': '家电', '002032': '家电', '600690': '家电',
+            '600585': '建材', '601899': '有色', '002709': '化工', '600309': '化工',
+            '600104': '汽车', '000625': '汽车', '601238': '汽车',
+            '600941': '通信', '300628': '通信',
+            '601988': '金融', '601398': '金融', '601939': '金融',
+            '688981': '半导体', '688012': '半导体', '603501': '半导体', '002049': '半导体',
+            '600588': '计算机', '002230': '计算机', '000977': '计算机',
+            '300059': '金融', '000002': '地产',
+            '600028': '石化', '601857': '石化',
+            '002714': '农牧', '300498': '农牧',
+        }
+        return industry_stocks.get(code, '')
+
+    def add_market_context(self, df: pd.DataFrame, symbol: str) -> pd.DataFrame:
+        """
+        添加大盘/板块上下文特征 (P1-2)
+
+        新增6维上下文特征:
+          - benchmark_return_1d: 大盘指数日收益
+          - benchmark_return_5d: 大盘5日累计收益
+          - sector_return_1d: 板块指数日收益（如有）
+          - relative_strength: 个股 vs 大盘相对强度
+          - benchmark_volatility: 大盘波动率
+          - market_regime: 市场状态 (0=震荡, 1=上升, -1=下降)
+        """
+        df = df.copy()
+        close = df['close'].values
+        dates = df['date'].values
+
+        # --- 1. 获取大盘指数数据 ---
+        exchange = self._infer_exchange(symbol)
+        bench_symbol = '000001.SH' if exchange == 'SH' else '399001.SZ'
+
+        bench_df = self.load_raw(bench_symbol, days=len(df) + 60)
+        if bench_df is not None:
+            bench_df = bench_df.drop_duplicates(subset=['date']).sort_values('date')
+            # 对齐到个股日期
+            bench_series = pd.merge(
+                df[['date']], bench_df[['date', 'close']],
+                on='date', how='left'
+            )['close']
+
+            # 如果完全没对齐上（日期范围不重叠），回退到填充0
+            if bench_series.notna().sum() == 0:
+                df['benchmark_return_1d'] = 0.0
+                df['benchmark_return_5d'] = 0.0
+                df['benchmark_volatility'] = 0.0
+                df['market_regime'] = 0.0
+            else:
+                bench_aligned = bench_series.ffill().fillna(bench_series.dropna().iloc[0]).values
+
+                bench_return = np.diff(bench_aligned, prepend=bench_aligned[0]) / (bench_aligned + 1e-8)
+                df['benchmark_return_1d'] = bench_return
+
+                bench_ret_5d = pd.Series(bench_aligned).pct_change(5).fillna(0).values
+                df['benchmark_return_5d'] = bench_ret_5d
+
+                bench_vol = pd.Series(bench_return).rolling(20).std().fillna(0).values
+                df['benchmark_volatility'] = bench_vol
+
+                bench_ma20 = pd.Series(bench_aligned).rolling(20).mean().bfill().values
+                bench_ma60 = pd.Series(bench_aligned).rolling(60).mean().bfill().values
+                regime = np.zeros_like(bench_aligned)
+                for i in range(60, len(bench_aligned)):
+                    if bench_aligned[i] > bench_ma20[i] > bench_ma60[i]:
+                        regime[i] = 1.0
+                    elif bench_aligned[i] < bench_ma20[i] < bench_ma60[i]:
+                        regime[i] = -1.0
+                    else:
+                        regime[i] = 0.0
+                df['market_regime'] = regime
+        else:
+            df['benchmark_return_1d'] = 0.0
+            df['benchmark_return_5d'] = 0.0
+            df['benchmark_volatility'] = 0.0
+            df['market_regime'] = 0.0
+
+        # --- 2. 板块强度 ---
+        industry = self._infer_industry_group(symbol)
+        if industry:
+            # 用行业龙头股近似板块收益
+            industry_df = self._get_industry_proxy(industry, dates)
+            if industry_df is not None:
+                sec_close = industry_df.values
+                sec_ret = np.diff(sec_close, prepend=sec_close[0]) / (sec_close + 1e-8)
+                df['sector_return_1d'] = sec_ret
+            else:
+                df['sector_return_1d'] = df['benchmark_return_1d']
+        else:
+            df['sector_return_1d'] = df['benchmark_return_1d']
+
+        # --- 3. 相对强度: 个股 vs 大盘 ---
+        stock_ret = np.diff(close, prepend=close[0]) / (close + 1e-8)
+        alpha = stock_ret - df['benchmark_return_1d'].values
+        # 20日滚动 Alpha
+        df['relative_strength'] = pd.Series(alpha).rolling(20).mean().fillna(0).values
+
+        return df
+
+    def _get_industry_proxy(self, industry: str, dates: np.ndarray) -> Optional[pd.Series]:
+        """获取行业代理指数（用行业龙头股的等权均价）"""
+        industry_components = {
+            '白酒': ['600519.SH', '000858.SZ', '000568.SZ', '600809.SH', '002304.SZ'],
+            '新能源': ['300750.SZ', '002594.SZ', '601012.SH', '300274.SZ', '688599.SH'],
+            '医药': ['600276.SH', '300760.SZ', '000538.SZ', '300015.SZ', '002007.SZ'],
+            '金融': ['601318.SH', '600036.SH', '601166.SH', '600030.SH', '601398.SH'],
+            '半导体': ['688981.SH', '688012.SH', '603501.SH', '002049.SZ', '600703.SH'],
+            '消费电子': ['002475.SZ', '002241.SZ', '600745.SH', '601138.SH'],
+            '家电': ['000333.SZ', '000651.SZ', '002032.SZ', '600690.SH'],
+            '汽车': ['600104.SH', '000625.SZ', '601238.SH'],
+            '通信': ['600941.SH', '300628.SZ', '002916.SZ'],
+            '化工': ['600309.SH', '002709.SZ', '601899.SH'],
+            '地产': ['000002.SZ', '600048.SH', '001979.SZ'],
+            '计算机': ['600588.SH', '002230.SZ', '000977.SZ'],
+            '有色': ['601899.SH', '600547.SH', '002460.SZ'],
+            '农牧': ['002714.SZ', '300498.SZ', '000876.SZ'],
+            '建材': ['600585.SH', '000786.SZ', '002271.SZ'],
+        }
+        components = industry_components.get(industry, [])
+        if not components:
+            return None
+
+        # 尝试用第一个成分股获取数据
+        for comp in components:
+            try:
+                comp_df = self.load_raw(comp, days=len(dates) + 60)
+                if comp_df is not None and len(comp_df) > 0:
+                    comp_df = comp_df.drop_duplicates(subset=['date']).sort_values('date')
+                    aligned = pd.merge(
+                        pd.DataFrame({'date': dates}), comp_df[['date', 'close']],
+                        on='date', how='left'
+                    )['close']
+                    if aligned.notna().sum() > len(dates) * 0.5:
+                        return aligned.ffill()
+            except Exception:
+                continue
+        return None
+
+    def full_pipeline(self, symbol: str, days: int = 500,
+                       add_context: bool = True) -> Optional[pd.DataFrame]:
+        """完整流水线：加载 → 清洗 → 技术指标 → 市场上下文 → 标签"""
         df = self.load_raw(symbol, days)
         if df is None:
             return None
         df = self.clean(df)
         df = self.build_technicals(df)
+        if add_context:
+            df = self.add_market_context(df, symbol)
         df = self.build_labels(df)
         # 扔掉没有特征的初始行（技术指标有 warmup 期）
         feature_cols = [c for c in df.columns if not c.startswith('label_')
