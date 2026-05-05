@@ -1,7 +1,7 @@
 """
 训练管道 — 单只/批量训练，进度查询
 """
-import sys, os, time, json, threading
+import sys, os, time, json, threading, signal
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -33,7 +33,7 @@ def _normalize_symbol(code):
     return f'{code}.{exchange}', code, exchange
 
 def train_single(symbol, name=''):
-    """训练单只股票"""
+    """训练单只股票（自带超时保护，120秒不完成自动标记失败）"""
     global TRAINING_STATUS
     full_symbol, code, exchange = _normalize_symbol(symbol)
     model_name = f'{code}_{exchange}_sequence'
@@ -56,6 +56,35 @@ def train_single(symbol, name=''):
     TRAINING_STATUS['running'] = True
     TRAINING_STATUS['current'] = symbol
     TRAINING_STATUS['progress'] = {'symbol': symbol, 'name': name, 'step': '加载数据...', 'elapsed': 0}
+    
+    # === 超时保护：120秒强制完成 ===
+    timeout = 120
+    start = time.time()
+    timeout_hit = False
+    
+    def _timeout_handler():
+        nonlocal timeout_hit
+        timeout_hit = True
+        elapsed = time.time() - start
+        TRAINING_STATUS['progress']['step'] = f'超时 ({elapsed:.0f}s)'
+        TRAINING_STATUS['results'].append({'symbol': symbol, 'name': name, 'status': 'failed', 'message': '超时'})
+        TRAINING_STATUS['current'] = None
+        TRAINING_STATUS['running'] = False
+        # 数据库标记为done防止下次再跑
+        try:
+            db_path = Path(__file__).parent.parent / 'data' / 'quant.db'
+            import sqlite3
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("UPDATE training_pool SET status='done' WHERE code=?", (code,))
+            conn.commit()
+            conn.close()
+        except:
+            pass
+    
+    # 定时器线程
+    tmr = threading.Timer(timeout, _timeout_handler)
+    tmr.daemon = True
+    tmr.start()
     
     start = time.time()
     try:
@@ -87,12 +116,15 @@ def train_single(symbol, name=''):
         conn.commit()
         conn.close()
         
+        tmr.cancel()  # 取消超时
+        
         TRAINING_STATUS['results'].append({'symbol': symbol, 'name': name, 'status': 'success', 'elapsed': elapsed})
         TRAINING_STATUS['current'] = None
         TRAINING_STATUS['running'] = False
         return {'success': True, 'message': f'{name} 训练完成 ({elapsed:.0f}s)', 'elapsed': elapsed}
     
     except Exception as e:
+        tmr.cancel()  # 取消超时
         elapsed = time.time() - start
         TRAINING_STATUS['progress']['step'] = f'失败: {str(e)[:50]}'
         TRAINING_STATUS['results'].append({'symbol': symbol, 'name': name, 'status': 'failed', 'message': str(e)})
@@ -101,7 +133,7 @@ def train_single(symbol, name=''):
         return {'success': False, 'message': f'{name} 训练失败: {str(e)[:50]}', 'elapsed': elapsed}
 
 def train_batch(symbols):
-    """批量训练"""
+    """批量训练（带超时保护，每只最多120秒）"""
     global TRAINING_STATUS
     results = []
     total = len(symbols)

@@ -154,7 +154,19 @@ body{font-family:var(--font-ui);background:var(--bg);color:var(--text);padding-b
     <span style="font-size:14px;color:var(--text-secondary)">📊 量化预测</span>
     <div style="display:flex;gap:12px;align-items:center">
       <span id="header-balance" class="mono" style="font-size:17px;font-weight:700;color:var(--accent)">¥100,000</span>
+      <span id="train-status-dot" style="display:none;width:8px;height:8px;border-radius:50%;background:var(--hold);flex-shrink:0"></span>
     </div>
+  </div>
+</div>
+
+<!-- 全局训练进度条 -->
+<div id="train-global-bar" style="display:none;margin:0 0 6px 0">
+  <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-muted);margin-bottom:2px">
+    <span id="train-global-text">训练中...</span>
+    <span id="train-global-pct" class="mono">0%</span>
+  </div>
+  <div style="width:100%;height:4px;background:var(--bg-card);border-radius:2px;overflow:hidden">
+    <div id="train-global-fill" style="height:100%;width:0%;background:var(--accent);border-radius:2px;transition:width 0.5s"></div>
   </div>
 </div>
 
@@ -318,9 +330,10 @@ body{font-family:var(--font-ui);background:var(--bg);color:var(--text);padding-b
       <input type="text" class="input" id="train-search" placeholder="搜索股票名称" inputmode="text" autocomplete="off" oninput="searchTrainStock(this.value)" style="margin:0">
       <div id="train-suggest" class="search-suggest"></div>
     </div>
-    <div style="margin-bottom:12px;display:flex;gap:8px">
-      <button class="btn btn-sm btn-outline" onclick="loadTrainingList()" style="padding:6px 12px;width:auto">刷新</button>
-      <button class="btn btn-sm" onclick="batchTrainAll()" id="batch-train-btn" style="padding:6px 12px;width:auto">全部训练</button>
+    <div style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn btn-sm btn-outline" onclick="loadTrainingList()" style="padding:6px 12px;width:auto;min-height:36px">🔄 刷新</button>
+      <button class="btn btn-sm" onclick="batchTrainAll()" id="batch-train-btn" style="padding:6px 12px;width:auto;min-height:36px">全部训练</button>
+      <button class="btn btn-sm" onclick="addAllDoneToPool()" style="padding:6px 12px;width:auto;min-height:36px;background:var(--bg-elevated);color:var(--accent)">全部加入候选池</button>
     </div>
     <div id="train-progress" style="display:none;margin-bottom:12px;padding:10px;background:#f0f4ff;border-radius:8px;font-size:13px"></div>
     <div id="train-list"></div>
@@ -609,7 +622,109 @@ function clearLog() {
   var stratSel = document.getElementById('backtest-strategy');
   if (stratSel) stratSel.value = getPref('backtestStrategy', 'trend');
   loadStocks(); loadHome(); loadPortfolio(); setTimeout(loadLogFromStorage, 1000);
+  // 训练状态检查
+  checkTrainingStatus();
+  setInterval(checkTrainingStatus, 15000);
 })();
+
+function checkTrainingStatus() {
+  fetch(API + '/api/training/progress')
+    .then(function(r){return r.json();})
+    .then(function(status){
+      var dot = document.getElementById('train-status-dot');
+      var bar = document.getElementById('train-global-bar');
+      if (!dot || !bar) return;
+      
+      // progress API 的 running 可能不准，同时检查 list 中的 training 数量
+      var p = status.progress || {};
+      var total = p.total || 0;
+      var done = p.done || 0;
+      var isRunning = status.running;
+      
+      // 如果 progress 说 completed 但有训练中，再查一次 list
+      if (!isRunning || (done >= total && total > 0)) {
+        // 双检查：请求 list 看实际状态
+        fetch(API + '/api/training/list')
+          .then(function(r2){return r2.json();})
+          .then(function(listData){
+            var stocks = listData.stocks || [];
+            var trainingCount = 0, doneCount = 0;
+            for (var i = 0; i < stocks.length; i++) {
+              if (stocks[i].status === 'training') trainingCount++;
+              else if (stocks[i].status === 'done') doneCount++;
+            }
+            var actualTotal = stocks.length;
+            var actualDone = doneCount;
+            
+            if (trainingCount > 0) {
+              showProgressBar(trainingCount, actualDone, actualTotal);
+            } else if (doneCount > 0 && trainingCount === 0) {
+              showDoneBar(actualTotal);
+            } else {
+              hideProgressBar();
+            }
+          })
+          .catch(function(){ hideProgressBar(); });
+      } else if (isRunning && total > 0) {
+        showProgressBar(done, done, total);  // 显示已完成数
+      } else {
+        hideProgressBar();
+      }
+    })
+    .catch(function(){});
+}
+
+function showProgressBar(done, actualDone, total) {
+  var dot = document.getElementById('train-status-dot');
+  var bar = document.getElementById('train-global-bar');
+  if (!dot || !bar) return;
+  dot.style.display = 'inline-block';
+  dot.style.background = 'var(--up)';
+  var pct = total > 0 ? Math.round(actualDone / total * 100) : 0;
+  dot.title = '训练中: ' + actualDone + '/' + total + ' (' + pct + '%)';
+  bar.style.display = 'block';
+  document.getElementById('train-global-text').textContent = '⏳ 训练 ' + actualDone + '/' + total;
+  document.getElementById('train-global-pct').textContent = pct + '%';
+  document.getElementById('train-global-fill').style.width = pct + '%';
+}
+
+function showDoneBar(total) {
+  var dot = document.getElementById('train-status-dot');
+  var bar = document.getElementById('train-global-bar');
+  if (!dot || !bar) return;
+  dot.style.display = 'inline-block';
+  dot.style.background = 'var(--up)';
+  dot.title = '训练完成 (' + total + '只)';
+  bar.style.display = 'block';
+  document.getElementById('train-global-text').textContent = '✅ 训练完成 ' + total + '只';
+  document.getElementById('train-global-pct').textContent = '100%';
+  document.getElementById('train-global-fill').style.width = '100%';
+  if (!window._trainDoneTimer) {
+    window._trainDoneTimer = setTimeout(function(){
+      hideProgressBar();
+      window._trainDoneTimer = null;
+    }, 300000);
+  }
+}
+
+function hideProgressBar() {
+  var dot = document.getElementById('train-status-dot');
+  var bar = document.getElementById('train-global-bar');
+  if (dot) dot.style.display = 'none';
+  if (bar) bar.style.display = 'none';
+}
+
+var trainingToastTimer = null;
+function showTrainingToast(p) {
+  // 每30秒提示一次后台训练进度
+  if (trainingToastTimer) return;
+  trainingToastTimer = setTimeout(function(){
+    trainingToastTimer = null;
+    if (p.total > 0 && (p.done||0) < p.total) {
+      showToast('\u23f3 后台训练中: ' + (p.done||0) + '/' + (p.total||0));
+    }
+  }, 30000);
+}
 
 function loadStocks() {
   fetch(API + '/api/stocks', { timeout: 5000 })
@@ -1038,16 +1153,28 @@ function batchTrainPool() {
   var codes = Object.keys(poolChecked);
   if (codes.length === 0) { showToast('请先勾选要训练的股票'); return; }
   if (!confirm('确定开始训练选中的 ' + codes.length + ' 只股票？\n（每只约30-60秒）')) return;
-  // 跳转到待训练池，批量训练
-  showToast('⏳ 正在添加 ' + codes.length + ' 只到待训练池...');
+  
+  showToast('⏳ 添加中...');
+  exitBatchMode();
+  
   var pending = codes.length;
   var failed = 0;
   for (var i = 0; i < codes.length; i++) {
     (function(code) {
+      // 从 poolData 查找名称和行业
+      var stockName = '', stockSector = '';
+      for (var pi = 0; pi < poolData.length; pi++) {
+        var pds = poolData[pi];
+        if ((pds.code || pds.symbol) === code) {
+          stockName = pds.name || '';
+          stockSector = pds.sector || pds.industry || '';
+          break;
+        }
+      }
       fetch(API + '/api/stocks/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: code })
+        body: JSON.stringify({ code: code, name: stockName, sector: stockSector })
       })
       .then(function(r){ return r.json(); })
       .then(function(d) {
@@ -1055,24 +1182,35 @@ function batchTrainPool() {
         if (!d.success) failed++;
         if (pending === 0) {
           if (failed > 0) showToast('⚠️ ' + (codes.length - failed) + ' 只已添加，' + failed + ' 只失败');
-          else showToast('✅ 已全部添加到待训练池');
-          // 跳转到待训练页并批量训练
-          switchTab('training', getTabLink('training'));
-          setTimeout(function(){
-            batchTrainAll();
-          }, 500);
+          else showToast('✅ 已添加，开始训练...');
+          // 直接启动批量训练
+          fetch(API + '/api/training/batch-start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+          })
+          .then(function(r){return r.json();})
+          .then(function(d2) {
+            if (d2.success) {
+              showToast('✅ 开始训练 ' + d2.total + ' 只股票');
+              logLine('🚀 批量训练启动: ' + codes.length + ' 只', 'ok');
+              setTimeout(function(){ loadStocksPage(); }, 2000);
+            } else {
+              showToast('⚠️ ' + (d2.message || '训练启动失败'));
+            }
+          })
+          .catch(function(){
+            showToast('❌ 训练启动失败');
+          });
         }
       })
       .catch(function(){
         pending--; failed++;
         if (pending === 0) {
-          showToast('⚠️ ' + (codes.length - failed) + ' 只已添加，' + failed + ' 只失败');
-          switchTab('training', getTabLink('training'));
+          showToast('⚠️ 部分添加失败');
         }
       });
     })(codes[i]);
   }
-  exitBatchMode();
 }
 
 function batchDeletePool() {
@@ -1219,28 +1357,49 @@ function predictSortPool() {
     .then(function(r){ return r.json(); })
     .then(function(d){
       done++;
-      if (d && d.signal && d.predictions_5d && d.predictions_5d.length > 0) {
-        var avgRet = 0;
-        for (var j = 0; j < d.predictions_5d.length; j++) avgRet += (d.predictions_5d[j].return || 0);
-        avgRet = avgRet / d.predictions_5d.length;
-        var conf = d.confidence || 0;
+      if (d && d.predictions_5d && d.predictions_5d.length > 0) {
+        // 去重
+        var already = false;
+        for (var ri = 0; ri < results.length; ri++) {
+          if (results[ri].code === code) { already = true; break; }
+        }
+        if (!already) {
+          var avgRet = 0;
+          for (var j = 0; j < d.predictions_5d.length; j++) avgRet += (d.predictions_5d[j].return || 0);
+          avgRet = avgRet / d.predictions_5d.length;
+          var conf = d.confidence || 0;
+          var sig = d.signal || 'HOLD';
+          results.push({
+            code: code, name: name, signal: sig,
+            confidence: conf, ret: avgRet,
+            price: d.current_price || 0,
+            score: (sig === 'BUY' ? avgRet * 0.6 + (conf / 100) * 8 : (sig === 'SELL' ? -5 : 0))
+          });
+        }
+      } else {
+        // 无预测数据的也推入，排在最后
         results.push({
-          code: code, name: name, signal: d.signal,
-          confidence: conf, ret: avgRet,
-          price: d.current_price || 0,
-          score: avgRet * 0.6 + (conf / 100) * 8
+          code: code, name: name, signal: 'NONE',
+          confidence: 0, ret: 0,
+          price: 0, score: -999
         });
       }
-      div.innerHTML = '<div class="empty" style="padding:12px 0">⏳ 预测中 ' + done + '/' + total + '...</div>';
+      div.innerHTML = '<div class="empty" style="padding:12px 0">⏳ 预测中 ' + Math.min(done, total) + '/' + total + '...</div>';
       processNext(index + 1);
     })
     .catch(function(){
       done++;
+      // catch 的也推入（作为无数据标记）
+      results.push({
+        code: code, name: name, signal: 'NONE',
+        confidence: 0, ret: 0,
+        price: 0, score: -999
+      });
       processNext(index + 1);
     });
   }
   
-  for (var k = 0; k < 3; k++) processNext(k);
+  for (var k = 0; k < 1; k++) processNext(k);  // 逐个运行更稳定
   
   var checkInterval = setInterval(function() {
     // 基于已发送数判断，防止多轮
@@ -1313,7 +1472,7 @@ function renderSortedResults(results, div) {
     h += '    <div class="pool-name" style="font-size:12px">' + (p.name || p.code) + '</div>';
     h += '    <div class="pool-meta" style="font-size:10px">' + p.code + '</div>';
     h += '  </div>';
-    h += '  <div style="font-size:11px;padding:2px 6px;border-radius:3px;background:var(--down-bg);color:var(--down);font-weight:600">' + sigTxt + '</div>';
+    h += '  <div style="font-size:11px;padding:2px 6px;border-radius:3px;background:var(--'+sigCls+'-bg);color:var(--'+sigCls+');font-weight:600">' + sigTxt + '</div>';
     h += '  <div style="text-align:right;min-width:44px">';
     h += '    <div class="mono" style="font-size:12px;font-weight:700;color:' + (p.ret >= 0 ? 'var(--down)' : 'var(--up)') + '">' + sign + p.ret.toFixed(1) + '%</div>';
     h += '    <div class="mono" style="font-size:10px;color:var(--text-muted)">' + (p.confidence || 0).toFixed(0) + '%</div>';
@@ -1322,7 +1481,54 @@ function renderSortedResults(results, div) {
   }
   h += '</div>';
   div.innerHTML = h;
+  logLine('📊 排序结果: 共 ' + results.length + ' 只 | BUY ' + buyCount + ' SELL ' + sellCount + ' HOLD ' + holdCount, 'info');
+  
+  // 同时将结果应用到候选池列表（替换原始列表，按排序从高到低显示）
+  renderPoolSorted(results);
   logLine('📊 候选池预测完成: ' + results.length + ' 只 (买入' + buyCount + ' 卖出' + sellCount + ' 持有' + holdCount + ')', 'info');
+}
+
+function renderPoolSorted(results) {
+  // 去重
+  var seen = {};
+  var unique = [];
+  for (var di = 0; di < results.length; di++) {
+    var dc = results[di].code || '';
+    if (dc && !seen[dc]) { seen[dc] = true; unique.push(results[di]); }
+  }
+  results = unique;
+  var list = document.getElementById('stock-list');
+  if (!list) return;
+  var h = '<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0 6px;border-bottom:1px solid var(--border)">';
+  h += '<span style="font-size:12px;color:var(--text-muted)">📊 预测排序 · ' + results.length + ' 只</span>';
+  h += '<span onclick="loadStocksPage()" style="cursor:pointer;font-size:12px;color:var(--accent);padding:4px 8px">恢复默认</span>';
+  h += '</div>';
+  for (var i = 0; i < results.length; i++) {
+    var p = results[i];
+    var sigTxt = p.signal === 'BUY' ? '买入' : (p.signal === 'SELL' ? '卖出' : (p.signal === 'NONE' ? '未训练' : '持有'));
+    var sigCls = p.signal === 'BUY' ? '--down' : (p.signal === 'SELL' ? '--up' : '--hold');
+    var sign = p.ret >= 0 ? '+' : '';
+    h += '<div class="pool-row" data-code="' + p.code + '">';
+    h += '  <div class="pool-left" onclick="doQuickPredict(\'' + p.code + '\',\'' + (p.name || '') + '\')">';
+    h += '    <div class="pool-name">' + (p.name || p.code) + '</div>';
+        if (sigTxt === '未训练') {
+    h += '    <div class="pool-meta">' + p.code + '<span class="pool-sec" style="color:var(--text-muted)">' + sigTxt + '</span></div>';
+    h += '  </div>';
+    h += '  <div class="pool-actions" style="gap:4px;flex-shrink:0">';
+    h += '    <span style="font-size:10px;color:var(--text-muted)">暂无数据</span>';
+    h += '  </div>';
+    } else {
+    h += '    <div class="pool-meta">' + p.code + '<span class="pool-sec" style="color:var(--' + sigCls + ')">' + sigTxt + '</span></div>';
+    h += '  </div>';
+    h += '  <div class="pool-actions" style="gap:4px;flex-shrink:0">';
+    h += '    <span class="mono" style="font-size:13px;font-weight:700;color:' + (p.ret >= 0 ? 'var(--down)' : 'var(--up)') + '">' + sign + p.ret.toFixed(1) + '%</span>';
+    h += '    <span style="font-size:10px;color:var(--text-muted)">' + (p.confidence || 0).toFixed(0) + '%</span>';
+    h += '  </div>';
+    }
+  }
+  list.innerHTML = h;
+  // 隐藏空状态提示
+  document.getElementById('stock-pool-empty').style.display = 'none';
 }
 
 function doQuickPredict(code, name) {
@@ -1436,15 +1642,54 @@ function addToTraining(code, name, sector) {
 
 
 function batchTrainAll() {
-  if (!confirm('确定开始训练所有待训练股票？\n（每只约30-60秒）')) return;
+  if (!confirm('确定开始训练待训练池中所有股票？\n（每只约30-60秒）')) return;
   
-  var btn = document.getElementById('batch-train-btn');
-  btn.textContent = '训练中...';
-  btn.disabled = true;
   document.getElementById('train-progress').style.display = 'block';
-  document.getElementById('train-progress').innerHTML = '<div class="loading">启动训练...</div>';
+  var div = document.getElementById('train-progress');
+  div.innerHTML = '<div class="loading">启动训练...</div>';
   
-  fetch(API + '/api/training/batch-start', {
+  // 逐个启动训练（不用batch-start，因为它只处理pending状态的）
+  fetch(API + '/api/training/list')
+    .then(function(r){return r.json();})
+    .then(function(data){
+      var stocks = data.stocks || [];
+      if (stocks.length === 0) {
+        div.innerHTML = '<div>待训练池为空</div>';
+        return;
+      }
+      
+      var total = stocks.length;
+      var done = 0;
+      
+      function trainNext(idx) {
+        if (idx >= total) {
+          div.innerHTML = '<div style="color:var(--up)">\u2705 全部启动，训练中...</div>';
+          showToast('已启动 ' + total + ' 只训练');
+          loadTrainingList();
+          return;
+        }
+        var s = stocks[idx];
+        div.innerHTML = '<div>\u23f3 启动 ' + (idx+1) + '/' + total + ': ' + s.name + '</div>';
+        fetch(API + '/api/training/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: s.code })
+        })
+        .then(function(r){return r.json();})
+        .then(function(d2){
+          done++;
+          setTimeout(function(){ trainNext(idx + 1); }, 200);
+        })
+        .catch(function(){
+          setTimeout(function(){ trainNext(idx + 1); }, 200);
+        });
+      }
+      
+      trainNext(0);
+    })
+    .catch(function(){
+      div.innerHTML = '<div>加载失败</div>';
+    });  fetch(API + '/api/training/batch-start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' }
   })
@@ -1496,7 +1741,39 @@ function startProgressPoll() {
           progressTimer = null;
           document.getElementById('batch-train-btn').textContent = '全部训练';
           document.getElementById('batch-train-btn').disabled = false;
-          loadTrainingList();
+          // 训练完成：全部加入候选池
+          fetch(API + '/api/training/list')
+            .then(function(r){return r.json();})
+            .then(function(td){
+              var trained = td.stocks || [];
+              var doneList = [];
+              for (var ti = 0; ti < trained.length; ti++) {
+                if (trained[ti].status === 'done') doneList.push(trained[ti]);
+              }
+              if (doneList.length > 0) {
+                var addAll = function(idx) {
+                  if (idx >= doneList.length) {
+                    // 全部加完，清空待训练池
+                    showToast('✅ ' + doneList.length + ' 只已加入候选池');
+                    loadStocksPage();
+                    loadTrainingList();
+                    return;
+                  }
+                  var st = doneList[idx];
+                  fetch(API + '/api/stocks/add', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({code: st.code, name: st.name, sector: st.sector || ''})
+                  })
+                  .then(function(){ addAll(idx + 1); })
+                  .catch(function(){ addAll(idx + 1); });
+                };
+                addAll(0);
+              } else {
+                loadTrainingList();
+              }
+            })
+            .catch(function(){ loadTrainingList(); });
         }
       })
       .catch(function(){
@@ -1569,8 +1846,6 @@ function addFromTrainingToPool(code, name, el) {
     if (data.success) {
       showToast('✅ 已添加到候选池');
       logLine('📥 ' + name + ' → 候选池', 'ok');
-      // 刷新候选池缓存（如果有记录）
-      if (typeof loadStocksPage === 'function') {}
     } else {
       if (row) row.style.opacity = '1';
       showToast(data.message === '该股票已经存在' ? '⚠️ 已在候选池中' : '❌ ' + data.message);
@@ -1579,6 +1854,46 @@ function addFromTrainingToPool(code, name, el) {
   .catch(function(){
     showToast('❌ 请求失败');
   });
+}
+
+function addAllDoneToPool() {
+  fetch(API + '/api/training/list')
+    .then(function(r){return r.json();})
+    .then(function(data){
+      var stocks = data.stocks || [];
+      var doneList = [];
+      for (var i = 0; i < stocks.length; i++) {
+        if (stocks[i].status === 'done') doneList.push(stocks[i]);
+      }
+      if (doneList.length === 0) {
+        showToast('没有已完成训练的股票');
+        return;
+      }
+      if (!confirm('将 ' + doneList.length + ' 只训练完成的股票加入候选池？')) return;
+      showToast('⏳ 加入中...');
+      var pending = doneList.length;
+      var added = 0;
+      for (var i = 0; i < doneList.length; i++) {
+        (function(s) {
+          fetch(API + '/api/stocks/add', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({code: s.code, name: s.name, sector: s.sector || ''})
+          })
+          .then(function(r){return r.json();})
+          .then(function(d) {
+            pending--;
+            if (d.success) added++;
+            if (pending === 0) {
+              showToast('✅ ' + added + ' 只已加入候选池');
+              loadTrainingList();
+            }
+          })
+          .catch(function(){ pending--; if (pending === 0) { showToast('✅ ' + added + ' 只已加入候选池'); loadTrainingList(); } });
+        })(doneList[i]);
+      }
+    })
+    .catch(function(){ showToast('❌ 加载失败'); });
 }
 
 // ====== 添加股票（仅输入名称） ======
