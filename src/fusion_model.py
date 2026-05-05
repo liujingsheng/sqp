@@ -59,6 +59,15 @@ class FusionModel:
         
         # 基础权重 (用于动态调整)
         self.base_weights = self.weights.copy()
+
+        # P1-3: 历史表现跟踪
+        self.performance_history = {
+            'sequence': [],   # 每项: {'correct': 0/1, 'confidence': float}
+            'factor': [],
+            'sentiment': [],
+            'transformer': [],
+        }
+        self.max_history = 50  # 保留最近50次
     
     def calculate_market_regime(self, price_df) -> str:
         """
@@ -96,87 +105,151 @@ class FusionModel:
         else:  # 震荡
             return 'sideways'
     
-    def adjust_weights_dynamically(self, market_regime: str, 
+    def update_performance(self, tower_name: str, correct: bool, confidence: float):
+        """
+        更新某个塔的历史预测表现 (P1-3)
+
+        Args:
+            tower_name: 'sequence' / 'factor' / 'sentiment' / 'transformer'
+            correct: 判断是否正确（方向正确）
+            confidence: 该塔的置信度
+        """
+        if tower_name in self.performance_history:
+            hist = self.performance_history[tower_name]
+            hist.append({'correct': 1 if correct else 0, 'confidence': confidence})
+            # 只保留最近 N 条
+            if len(hist) > self.max_history:
+                self.performance_history[tower_name] = hist[-self.max_history:]
+
+    def get_tower_recent_accuracy(self, tower_name: str,
+                                   window: int = 20) -> float:
+        """获取某个塔最近的准确率"""
+        hist = self.performance_history.get(tower_name, [])
+        if len(hist) < 3:
+            return 0.5  # 样本不足，用中性值
+        recent = hist[-min(window, len(hist)):]
+        return sum(h['correct'] for h in recent) / len(recent)
+
+    def adjust_weights_dynamically(self, market_regime: str,
                                    confidence_scores: Dict[str, float] = None,
                                    volume_trend: str = 'normal',
                                    sentiment_strength: str = 'normal') -> Dict[str, float]:
         """
-        动态调整权重（增强版）
-        
+        动态调整权重（增强版 — P1-3: 基于历史表现）
+
         Args:
             market_regime: 市场状态 ('bull', 'bear', 'volatile', 'sideways')
-            confidence_scores: 各塔置信度 {'sequence': 0.8, 'factor': 0.6, 'sentiment': 0.7}
-            volume_trend: 成交量趋势 ('surge', 'normal', 'shrink')
-            sentiment_strength: 情绪强度 ('strong', 'normal', 'weak')
-            
+            confidence_scores: 各塔置信度
+            volume_trend: 成交量趋势
+            sentiment_strength: 情绪强度
+
         Returns:
             adjusted_weights: 调整后的权重
         """
+        # --- 步骤0: 基于历史表现计算权重偏移（P1-3 核心）---
+        perf_weights = self._calc_performance_weights()
+
+        # --- 步骤1: 从基础权重开始 ---
         weights = self.base_weights.copy()
-        
-        # === 1. 基于市场状态的调整 ===
+
+        # --- 步骤2: 叠加历史表现偏移 ---
+        for key in weights:
+            weights[key] += perf_weights.get(key, 0.0)
+
+        # --- 步骤3: 基于市场状态微调 ---
         if market_regime == 'bull':
-            # 牛市：增强因子塔 (基本面驱动)
-            weights['factor'] += 0.12
-            weights['sequence'] += 0.03  # 趋势延续
-            weights['sentiment'] -= 0.15
-        elif market_regime == 'bear':
-            # 熊市：增强时序塔 (技术面避险)
-            weights['sequence'] += 0.12
-            weights['factor'] -= 0.05
-            weights['sentiment'] -= 0.07
-        elif market_regime == 'volatile':
-            # 高波动：增强舆情塔 (消息面敏感)
-            weights['sentiment'] += 0.15
-            weights['factor'] -= 0.05
-            weights['sequence'] -= 0.10
-        elif market_regime == 'sideways':
-            # 震荡市：均衡配置，略微增加情绪权重
-            weights['sequence'] = 0.35
-            weights['factor'] = 0.35
-            weights['sentiment'] = 0.30
-        
-        # === 2. 基于成交量的调整 ===
-        if volume_trend == 'surge':
-            # 放量：增强序列塔（技术信号强）
-            weights['sequence'] += 0.08
-            weights['factor'] -= 0.04
-        elif volume_trend == 'shrink':
-            # 缩量：增强因子塔（观望情绪浓，基本面更可靠）
             weights['factor'] += 0.08
-            weights['sequence'] -= 0.04
-        
-        # === 3. 基于情绪强度的调整 ===
-        if sentiment_strength == 'strong':
-            # 强情绪：增强舆情塔
-            weights['sentiment'] += 0.12
-            weights['factor'] -= 0.06
-        elif sentiment_strength == 'weak':
-            # 弱情绪：降低舆情塔权重
             weights['sentiment'] -= 0.10
+        elif market_regime == 'bear':
+            weights['sequence'] += 0.08
+            weights['sentiment'] -= 0.05
+        elif market_regime == 'volatile':
+            weights['sentiment'] += 0.10
+            weights['sequence'] -= 0.08
+        elif market_regime == 'sideways':
+            weights['sequence'] = 0.30
+            weights['factor'] = 0.30
+            weights['sentiment'] = 0.25
+
+        # --- 步骤4: 基于成交量 ---
+        if volume_trend == 'surge':
+            weights['sequence'] += 0.05
+            weights['factor'] -= 0.03
+        elif volume_trend == 'shrink':
             weights['factor'] += 0.05
-        
-        # === 4. 基于置信度的调整（如果提供） ===
+            weights['sequence'] -= 0.03
+
+        # --- 步骤5: 基于情绪 ---
+        if sentiment_strength == 'strong':
+            weights['sentiment'] += 0.08
+            weights['factor'] -= 0.04
+        elif sentiment_strength == 'weak':
+            weights['sentiment'] -= 0.08
+            weights['factor'] += 0.04
+
+        # --- 步骤6: 基于置信度 ---
         if confidence_scores:
             avg_conf = np.mean(list(confidence_scores.values()))
             for key in weights:
                 conf = confidence_scores.get(key, 0.5)
-                if conf > avg_conf + 0.1:  # 显著高于平均
-                    weights[key] += 0.05
-                elif conf < avg_conf - 0.1:  # 显著低于平均
-                    weights[key] -= 0.05
-        
-        # 确保权重非负
-        weights = {k: max(0.1, v) for k, v in weights.items()}
-        
-        # 归一化
+                rel_conf = conf - avg_conf
+                weights[key] += rel_conf * 0.2
+
+        # 确保非负 + 归一化
+        weights = {k: max(0.08, v) for k, v in weights.items()}
         total = sum(weights.values())
-        weights = {k: v/total for k, v in weights.items()}
-        
-        print(f"[动态权重] 市场={market_regime}, 成交量={volume_trend}, 情绪={sentiment_strength}")
-        print(f"[动态权重] sequence={weights['sequence']:.2f}, factor={weights['factor']:.2f}, sentiment={weights['sentiment']:.2f}")
-        
+        weights = {k: v / total for k, v in weights.items()}
+
+        perf_summary = {k: f"{self.get_tower_recent_accuracy(k):.0%}" for k in weights}
+        print(f"[动态权重] 市场={market_regime} 近20次准确率: {perf_summary}")
+        print(f"[动态权重] seq={weights['sequence']:.2f} factor={weights['factor']:.2f} "
+              f"sent={weights['sentiment']:.2f} trans={weights.get('transformer', 0):.2f}")
+
         return weights
+
+    def _calc_performance_weights(self) -> Dict[str, float]:
+        """
+        基于历史表现计算权重偏移 (P1-3)
+
+        思路：
+        - 用最近 20 次预测准确率 vs 中性值 (0.5) 的差值作为偏移
+        - 用 softmax/sigmoid 做平滑，避免跳变
+        """
+        towers = ['sequence', 'factor', 'sentiment', 'transformer']
+        accuracies = {}
+        has_data = False
+
+        for tower in towers:
+            acc = self.get_tower_recent_accuracy(tower, window=20)
+            accuracies[tower] = acc
+            if len(self.performance_history.get(tower, [])) >= 3:
+                has_data = True
+
+        if not has_data:
+            return {}
+
+        # 每个塔 vs 平均准确率
+        avg_acc = np.mean(list(accuracies.values()))
+
+        # 偏移量 = (该塔准确率 - 平均准确率) * 学习率
+        lr = 0.4  # 学习率，控制调整幅度
+        offsets = {}
+        for tower in towers:
+            delta = accuracies[tower] - avg_acc
+            # 如果样本太少，衰减偏移
+            n_samples = len(self.performance_history.get(tower, []))
+            if n_samples < 5:
+                delta *= n_samples / 5.0
+            offsets[tower] = delta * lr
+
+        # 总和归零偏移（增减必须平衡）
+        total_offset = sum(offsets.values())
+        if len(towers) > 0:
+            zerosum = total_offset / len(towers)
+            for tower in towers:
+                offsets[tower] -= zerosum
+
+        return offsets
     
     def fuse(self, 
              sequence_pred: np.ndarray,
