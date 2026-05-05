@@ -95,57 +95,160 @@ class DataPipeline:
         return df
 
     def build_technicals(self, df: pd.DataFrame) -> pd.DataFrame:
-        """技术指标特征（只用历史数据，不用未来）"""
+        """技术指标特征（35维增强版 — P0-1 特征工程升级）
+
+        Categories:
+          基础价量 (6):   ma_dev_5/10/20/60, price_pos_20/60
+          波动率   (4):   volatility_5/10/20, atr_14_ratio
+          动量     (6):   rsi_6/14, macd/signal/hist, kdj_k/d/j
+          换手资金 (4):   vol_ratio, vol_ma5_ratio, turnover_est, net_money_flow_5d, large_order_bias
+          量价形态 (4):   price_vol_corr, obv_change_5d, vol_squeeze_5_20
+          趋势质量 (3):   adx_14, trend_strength, ma_alignment
+          尾部风险 (5):   cvar_95_20d, max_drawdown_20d, skewness_20d, kurtosis_20d
+          模式识别 (4):   williams_r, cci, donchian_pos, vwap_dev
+        """
         df = df.copy()
-        close = df['close'].values
-        high = df['high'].values
-        low = df['low'].values
-        vol = df['volume'].values
+        close_s = pd.Series(df['close'].values)
+        high_s = pd.Series(df['high'].values)
+        low_s = pd.Series(df['low'].values)
+        vol_s = pd.Series(df['volume'].values)
+        amt_s = pd.Series(df['amount'].values) if 'amount' in df.columns else None
 
         n = len(df)
+        returns_s = close_s.pct_change()
 
-        # === 均线类（shift 确保只用过去数据）===
+        # ======================================================================
+        # [1/7] 基础价量特征 (6维) — 均线偏离度 + 价格区间位置
+        # ======================================================================
         for period in [5, 10, 20, 60]:
             if n >= period:
-                ma = pd.Series(close).rolling(period, min_periods=period).mean()
-                df[f'ma_{period}'] = ma
-                # 均线偏离度
-                df[f'ma_{period}_dev'] = (close - ma) / (ma + 1e-8)
+                ma = close_s.rolling(period, min_periods=period).mean()
+                df[f'ma_dev_{period}'] = (close_s - ma) / (ma + 1e-8)
 
-        # === 波动率类 ===
-        ret = pd.Series(close).pct_change()
+        for period in [20, 60]:
+            ll = low_s.rolling(period).min()
+            hh = high_s.rolling(period).max()
+            df[f'price_pos_{period}'] = (close_s - ll) / (hh - ll + 1e-8)
+
+        # ======================================================================
+        # [2/7] 波动率特征 (4维) — 波动率 + ATR相对值
+        # ======================================================================
         for period in [5, 10, 20]:
-            df[f'volatility_{period}'] = ret.rolling(period, min_periods=period).std()
-        df['atr_14'] = self._calc_atr(high, low, close, 14)
+            df[f'volatility_{period}'] = returns_s.rolling(period, min_periods=period).std()
+        atr_vals = self._calc_atr(high_s.values, low_s.values, close_s.values, 14)
+        df['atr_14_ratio'] = atr_vals / (close_s.values + 1e-8)
 
-        # === RSI ===
-        df['rsi_6'] = self._calc_rsi(close, 6)
-        df['rsi_14'] = self._calc_rsi(close, 14)
+        # ======================================================================
+        # [3/7] 动量特征 (6维) — RSI + MACD + KDJ
+        # ======================================================================
+        df['rsi_6'] = self._calc_rsi(close_s.values, 6)
+        df['rsi_14'] = self._calc_rsi(close_s.values, 14)
 
-        # === MACD ===
-        ema12 = pd.Series(close).ewm(span=12).mean()
-        ema26 = pd.Series(close).ewm(span=26).mean()
-        df['macd'] = ema12 - ema26
-        df['macd_signal'] = df['macd'].ewm(span=9).mean()
+        ema12 = close_s.ewm(span=12).mean()
+        ema26 = close_s.ewm(span=26).mean()
+        macd_line = ema12 - ema26
+        df['macd'] = macd_line
+        df['macd_signal'] = macd_line.ewm(span=9).mean()
         df['macd_hist'] = df['macd'] - df['macd_signal']
 
-        # === KDJ ===
-        low_9 = pd.Series(low).rolling(9).min()
-        high_9 = pd.Series(high).rolling(9).max()
-        rsv = (close - low_9) / (high_9 - low_9 + 1e-8) * 100
+        low_9 = low_s.rolling(9).min()
+        high_9 = high_s.rolling(9).max()
+        rsv = (close_s - low_9) / (high_9 - low_9 + 1e-8) * 100
         df['kdj_k'] = rsv.ewm(com=2).mean()
         df['kdj_d'] = df['kdj_k'].ewm(com=2).mean()
         df['kdj_j'] = 3 * df['kdj_k'] - 2 * df['kdj_d']
 
-        # === 成交量异常 ===
-        vol_ma = pd.Series(vol).rolling(20, min_periods=10).mean()
-        df['vol_ratio'] = vol / (vol_ma + 1e-8)
+        # ======================================================================
+        # [4/7] 换手资金特征 (5维) — 新增
+        # ======================================================================
+        vol_ma5 = vol_s.rolling(5, min_periods=3).mean()
+        vol_ma20 = vol_s.rolling(20, min_periods=10).mean()
+        df['vol_ratio'] = vol_s / (vol_ma20 + 1e-8)
+        df['vol_ma5_ratio'] = vol_s / (vol_ma5 + 1e-8)
 
-        # === 价格位置 ===
-        for period in [20, 60]:
-            ll = pd.Series(low).rolling(period).min()
-            hh = pd.Series(high).rolling(period).max()
-            df[f'price_pos_{period}'] = (close - ll) / (hh - ll + 1e-8)
+        if amt_s is not None:
+            amt_ma20 = amt_s.rolling(20, min_periods=10).mean()
+            df['turnover_est'] = amt_s / (amt_ma20 + 1e-8)
+        else:
+            df['turnover_est'] = vol_s / (vol_ma20 + 1e-8)
+
+        price_delta = close_s.diff()
+        money_flow = price_delta * vol_s
+        df['net_money_flow_5d'] = money_flow.rolling(5).sum() / (vol_s.rolling(5).mean() * close_s + 1e-8)
+
+        large_order_raw = (high_s - low_s) / (close_s + 1e-8) * vol_s / (vol_ma20 + 1e-8)
+        df['large_order_bias'] = large_order_raw.rolling(5).mean()
+
+        # ======================================================================
+        # [5/7] 量价形态特征 (4维) — 新增
+        # ======================================================================
+        df['price_vol_corr'] = close_s.rolling(5).corr(vol_s)
+
+        direction = np.sign(close_s.diff().fillna(0))
+        obv = (vol_s * direction).cumsum()
+        df['obv_change_5d'] = (obv - obv.shift(5)) / (obv.shift(5).abs() + 1e-8)
+
+        df['vol_squeeze_5_20'] = returns_s.rolling(5).std() / (returns_s.rolling(20).std() + 1e-8)
+
+        # ======================================================================
+        # [6/7] 趋势质量特征 (3维) — 新增
+        # ======================================================================
+        up_move = high_s.diff()
+        down_move = low_s.diff().abs()
+        plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+        minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+        pdi = plus_dm.rolling(14).mean() / (pd.Series(atr_vals) + 1e-10) * 100
+        ndi = minus_dm.rolling(14).mean() / (pd.Series(atr_vals) + 1e-10) * 100
+        dx = (abs(pdi - ndi) / (pdi + ndi + 1e-10) * 100)
+        df['adx_14'] = dx
+
+        ma5 = close_s.rolling(5).mean()
+        ma10 = close_s.rolling(10).mean()
+        ma20 = close_s.rolling(20).mean()
+        df['trend_strength'] = ((close_s > ma5).astype(int)
+                                + (ma5 > ma10).astype(int)
+                                + (ma10 > ma20).astype(int)) / 3.0
+
+        df['ma_alignment'] = ((ma5 - ma10).abs() / (ma10 + 1e-8)
+                              + (ma10 - ma20).abs() / (ma20 + 1e-8))
+
+        # ======================================================================
+        # [7/7] 尾部风险 + 模式识别 (9维) — 新增
+        # ======================================================================
+        def _cvar(arr):
+            if len(arr) < 1:
+                return 0.0
+            q = np.quantile(arr, 0.05)
+            tail = arr[arr <= q]
+            return -tail.mean() if len(tail) > 0 else 0.0
+
+        df['cvar_95_20d'] = returns_s.rolling(20).apply(_cvar, raw=True)
+
+        df['max_drawdown_20d'] = returns_s.rolling(20).apply(
+            lambda x: (x / np.maximum.accumulate(x) - 1).min(), raw=True
+        )
+
+        df['skewness_20d'] = returns_s.rolling(20).skew()
+        df['kurtosis_20d'] = returns_s.rolling(20).kurt()
+
+        hh_14 = high_s.rolling(14).max()
+        ll_14 = low_s.rolling(14).min()
+        df['williams_r'] = -100 * (hh_14 - close_s) / (hh_14 - ll_14 + 1e-8)
+
+        tp = (high_s + low_s + close_s) / 3
+        ma_tp = tp.rolling(20).mean()
+        md = tp.rolling(20).std(ddof=0)
+        df['cci'] = (tp - ma_tp) / (0.015 * md + 1e-8)
+
+        dc_high = high_s.rolling(20).max()
+        dc_low = low_s.rolling(20).min()
+        df['donchian_pos'] = (close_s - dc_low) / (dc_high - dc_low + 1e-8)
+
+        if amt_s is not None:
+            vwap = (amt_s.rolling(20).sum()) / (vol_s.rolling(20).sum() + 1e-8)
+        else:
+            vwap = close_s.rolling(20).mean()
+        df['vwap_dev'] = (close_s - vwap) / (vwap + 1e-8)
 
         return df
 
@@ -180,6 +283,9 @@ class DataPipeline:
 
         # 只保留有标签且特征完整的行
         valid = df.dropna(subset=feature_cols + [label_col])
+        if len(valid) < 10:
+            # 特征太少，可能是 warmup 期不足
+            return (np.array([[]]), np.array([])), (np.array([[]]), np.array([])), (np.array([[]]), np.array([]))
         X = valid[feature_cols].values
         y = valid[label_col].values
 
