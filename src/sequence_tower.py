@@ -121,7 +121,10 @@ class SequenceTower:
         'large_order_bias', 'price_vol_corr', 'obv_change_5d', 'vol_squeeze_5_20',
         'adx_14', 'trend_strength', 'ma_alignment',
         'cvar_95_20d', 'max_drawdown_20d', 'skewness_20d', 'kurtosis_20d',
-        'williams_r', 'cci', 'donchian_pos', 'vwap_dev'
+        'williams_r', 'cci', 'donchian_pos', 'vwap_dev',
+        # P1-2: 市场上下文
+        'benchmark_return_', 'sector_return_', 'relative_strength',
+        'benchmark_volatility', 'market_regime',
     )
 
     def extract_features(self, df: pd.DataFrame) -> np.ndarray:
@@ -290,6 +293,14 @@ class SequenceTower:
 
         # === 堆叠为矩阵 ===
         features = np.stack(features_list, axis=1).astype(np.float32)
+
+        # 清理 NaN/Inf
+        features = np.nan_to_num(features, nan=0.0, posinf=50.0, neginf=-50.0)
+        # 极端值压缩: 每列独立 Winsorize 到 3σ
+        for c in range(features.shape[1]):
+            col = features[:, c]
+            m, s = np.mean(col), np.std(col)
+            features[:, c] = np.clip(col, m - 3 * s, m + 3 * s)
 
         # 确保维度匹配
         if features.shape[1] < self.feature_size:
@@ -496,6 +507,328 @@ class SequenceTower:
         )
         return model.to(self.device)
 
+    # ======================================================================
+    # P2: 架构升级 — GRU + LayerNorm + 残差连接
+    # ======================================================================
+    def build_model_v2(self, input_size: int = 5, hidden_size_override: int = None):
+        """构建 GRU+LayerNorm+残差 升级版模型 (P2)"""
+        if not TORCH_AVAILABLE:
+            return None
+
+        # 使用显式 hidden_size 优先，其次 self.hidden_size
+        actual_h = hidden_size_override if hidden_size_override else max(self.hidden_size, 128)
+
+        class GRUResidualModel(nn.Module):
+            """
+            GRU + LayerNorm + 残差连接 — 升级版
+            """
+
+            def __init__(self, input_size, hidden_size, num_layers,
+                         forecast_horizon, dropout):
+                super().__init__()
+                self.hidden_size = hidden_size
+
+                self.gru = nn.GRU(
+                    input_size=input_size,
+                    hidden_size=hidden_size,
+                    num_layers=num_layers,
+                    batch_first=True,
+                    bidirectional=True,
+                    dropout=dropout if num_layers > 1 else 0
+                )
+
+                self.layer_norm = nn.LayerNorm(hidden_size * 2)
+                self.residual_proj = nn.Linear(hidden_size * 2, hidden_size * 2)
+                self.attention = AttentionLayer(hidden_size * 2)
+
+                self.fc_in = nn.Linear(hidden_size * 2, hidden_size * 2)
+                self.fc_hidden = nn.Linear(hidden_size * 2, hidden_size)
+                self.fc_out = nn.Linear(hidden_size, forecast_horizon)
+
+                self.dropout = nn.Dropout(dropout)
+                self.gelu = nn.GELU()
+
+                self._init_weights()
+
+            def _init_weights(self):
+                for name, param in self.named_parameters():
+                    if 'weight_ih' in name or 'weight_hh' in name:
+                        nn.init.orthogonal_(param)
+                    elif 'bias' in name:
+                        nn.init.zeros_(param)
+                for fc in [self.fc_in, self.fc_hidden, self.fc_out, self.residual_proj]:
+                    nn.init.xavier_uniform_(fc.weight)
+                    nn.init.zeros_(fc.bias)
+
+            def forward(self, x):
+                gru_out, _ = self.gru(x)
+                normed = self.layer_norm(gru_out)
+                shortcut = self.residual_proj(normed)
+                residual = normed + shortcut
+                context, attn_weights = self.attention(residual)
+
+                out = self.dropout(context)
+                out = self.gelu(self.fc_in(out))
+                out = self.dropout(out)
+                out = self.gelu(self.fc_hidden(out))
+                out = self.fc_out(out)
+                return out, attn_weights
+
+        model = GRUResidualModel(
+            input_size=input_size,
+            hidden_size=actual_h,
+            num_layers=self.num_layers,
+            forecast_horizon=self.forecast_horizon,
+            dropout=self.dropout
+        )
+        return model.to(self.device)
+
+    # ======================================================================
+    # P2: 集成训练 — 多种子 + 模型投票
+    # ======================================================================
+    def train_ensemble(self, df: pd.DataFrame, n_models: int = 3,
+                        epochs: int = 80, batch_size: int = 32,
+                        learning_rate: float = 0.001,
+                        seeds: list = None):
+        """
+        训练集成模型 (P2)
+
+        训练 n_models 个不同种子/不同架构的模型
+        每个模型都用验证集早停，保存最佳版本
+
+        Args:
+            n_models: 集成模型数
+            seeds: 种子列表（默认 [42, 123, 456]）
+        """
+        if not TORCH_AVAILABLE:
+            print("⚠️  PyTorch 未安装, 跳过集成训练")
+            return
+
+        if seeds is None:
+            seeds = [42, 123, 456]
+
+        if len(seeds) == 0:
+            seeds = [42]
+
+        self.ensemble_models = []
+
+        print(f"开始训练集成模型 (P2): n_models={len(seeds)}, seeds={seeds}")
+
+        for idx, seed in enumerate(seeds[:n_models]):
+            import torch
+            torch.manual_seed(seed)
+            np.random.seed(seed)
+
+            # 交替使用 V1 (LSTM) 和 V2 (GRU) 架构
+            use_v2 = (idx % 2 == 1)  # 模型1用V1, 模型2用V2, 模型3用V1...
+            self.is_ensemble_v2 = use_v2  # 供对账用
+
+            # 保存当前model
+            old_model = getattr(self, 'model', None)
+
+            # 明确重建模型（确保特征维度匹配）
+            if use_v2:
+                v2_hidden = max(self.hidden_size, 128)
+                self.model = self.build_model_v2(self.feature_size, hidden_size_override=v2_hidden)
+                model_label = f'V2-GRU-{seed}'
+            else:
+                self.model = self.build_model(self.feature_size)
+                model_label = f'V1-LSTM-{seed}'
+
+            # 重置归一化参数
+            self.feat_mean = None
+            self.feat_std = None
+            self.price_mean = None
+            self.price_std = None
+
+            # 标记保持当前模型（train() 中不再重建）
+            self._ensemble_keep_model = True
+
+            # 训练
+            print(f"\n--- 集成模型 {idx+1}/{len(seeds)}: {model_label} ---")
+            self.train(df, epochs=epochs, batch_size=batch_size,
+                       learning_rate=learning_rate)
+
+            # 检查是否有 NaN loss，跳过
+            if self.is_trained and getattr(self, 'model', None) is not None:
+                # 验证模型不是 NaN
+                import torch
+                with torch.no_grad():
+                    features = self.extract_features(df)
+                    X = features[-self.sequence_length:].reshape(1, self.sequence_length, -1).astype(np.float32)
+                    if getattr(self, 'feat_mean', None) is not None:
+                        X = (X - self.feat_mean) / self.feat_std
+                    X_t = torch.FloatTensor(X).to(self.device)
+                    pred, _ = self.model(X_t)
+                    if torch.isnan(pred).any():
+                        print(f"  ⚠️ {model_label} 输出 NaN, 跳过")
+                        # 恢复旧模型
+                        self.model = old_model
+                        continue
+
+            # V2 用实际隐藏大小保存
+            saved_hidden = max(self.hidden_size, 128) if use_v2 else self.hidden_size
+
+            # 保存（包括准确的架构标识）
+            self.ensemble_models.append({
+                'label': model_label,
+                'seed': seed,
+                'use_v2': use_v2,
+                'hidden_size': saved_hidden,
+                'num_layers': self.num_layers,
+                'feature_size': self.feature_size,
+                'sequential_length': self.sequence_length,
+                'forecast_horizon': self.forecast_horizon,
+                'dropout': self.dropout,
+                'state_dict': {k: v.clone() for k, v in self.model.state_dict().items()},
+                'feat_mean': getattr(self, 'feat_mean', None),
+                'feat_std': getattr(self, 'feat_std', None),
+                'price_mean': getattr(self, 'price_mean', None),
+                'price_std': getattr(self, 'price_std', None),
+            })
+
+        # 恢复最后一个模型（或平均投票权重）
+        print(f"\n✅ 集成模型训练完成: {len(self.ensemble_models)} 个")
+
+        # 将 ensemble_models 持久化到文件中
+        self._save_ensemble()
+
+    def _save_ensemble(self, path: str = None):
+        """保存集成模型"""
+        if not hasattr(self, 'ensemble_models') or not self.ensemble_models:
+            return
+        path = path or Path(__file__).parent.parent / 'models' / 'ensemble.pth'
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({
+            'model_type': 'ensemble',
+            'models': self.ensemble_models,
+        }, path)
+
+    def _load_ensemble(self, path: str = None):
+        """加载集成模型"""
+        path = path or Path(__file__).parent.parent / 'models' / 'ensemble.pth'
+        path = Path(path)
+        if not path.exists():
+            return
+        try:
+            ckpt = torch.load(path, map_location='cpu', weights_only=False)
+            if ckpt.get('model_type') == 'ensemble':
+                self.ensemble_models = ckpt['models']
+                print(f"加载集成模型: {len(self.ensemble_models)} 个成员")
+        except Exception as e:
+            print(f"加载集成模型失败: {e}")
+
+    def predict_ensemble(self, df: pd.DataFrame) -> tuple:
+        """
+        集成预测 (P2) — 多个成员投票，均值输出
+
+        Args:
+            df: 价格数据
+
+        Returns:
+            (predicted_prices, confidence) — 投票融合结果
+        """
+        if not hasattr(self, 'ensemble_models') or not self.ensemble_models:
+            return self.predict(df)
+
+        if not TORCH_AVAILABLE:
+            return self._statistical_predict(df)
+
+        import torch
+
+        all_predictions = []
+        all_confidences = []
+
+        # 保存当前状态
+        saved_model = self.model
+        saved_feat = (getattr(self, 'feat_mean', None), getattr(self, 'feat_std', None),
+                     getattr(self, 'price_mean', None), getattr(self, 'price_std', None))
+
+        features = self.extract_features(df)
+        close = df['close'].values
+        current_price = close[-1] if len(close) > 0 else 1.0
+
+        for member in self.ensemble_models:
+            try:
+                # 从保存的参数重建模型
+                feat_size = member.get('feature_size', self.feature_size)
+                h_size = member.get('hidden_size', self.hidden_size)
+                n_layers = member.get('num_layers', self.num_layers)
+                seq_len = member.get('sequential_length', self.sequence_length)
+                f_horizon = member.get('forecast_horizon', self.forecast_horizon)
+                drp = member.get('dropout', self.dropout)
+
+                # 用保存的参数构建新 tower 实例
+                from copy import deepcopy
+                member_tower = SequenceTower(
+                    sequence_length=seq_len,
+                    forecast_horizon=f_horizon,
+                    hidden_size=h_size,
+                    num_layers=n_layers,
+                    dropout=drp,
+                    feature_size=feat_size
+                )
+
+                if member.get('use_v2'):
+                    m = member_tower.build_model_v2(feat_size, hidden_size_override=h_size)
+                else:
+                    m = member_tower.build_model(feat_size)
+
+                m.load_state_dict(member['state_dict'], strict=False)
+                m.eval()
+                m.to(self.device)
+
+                fmean = member.get('feat_mean')
+                fstd = member.get('feat_std')
+                pmean = member.get('price_mean')
+                pstd = member.get('price_std')
+
+                # 准备样本
+                X = features[-seq_len:].reshape(
+                    1, seq_len, -1
+                ).astype(np.float32)
+
+                if fmean is not None and fstd is not None:
+                    X = (X - fmean) / fstd
+
+                with torch.no_grad():
+                    X_t = torch.FloatTensor(X).to(self.device)
+                    pred, _ = m(X_t)
+                    pred_n = pred.cpu().numpy().flatten()
+
+                if pstd is not None and pmean is not None:
+                    pred_prices = pred_n * pstd + pmean
+                else:
+                    pred_prices = pred_n * current_price * 0.1 + current_price
+
+                all_predictions.append(pred_prices)
+                all_confidences.append(self._calculate_confidence(df))
+
+            except Exception as e:
+                print(f"  ⚠️ 集成成员预测跳过: {e}")
+
+        # 恢复原模型
+        self.model = saved_model
+        self.feat_mean, self.feat_std, self.price_mean, self.price_std = saved_feat
+
+        if not all_predictions:
+            return self.predict(df)
+
+        # 投票：用中位数（抗异常值）
+        preds = np.array(all_predictions)
+        final_pred = np.median(preds, axis=0)
+
+        # 置信度：基于成员一致性和平均置信度
+        stds = np.std(preds, axis=0)
+        price_scale = np.abs(final_pred).mean() + 1e-8
+        consistency = float(1.0 - np.clip(stds.mean() / price_scale * 0.5, 0, 0.5))
+        avg_conf = float(np.mean(all_confidences))
+        final_conf = avg_conf * (0.5 + 0.5 * consistency)
+        final_conf = float(np.clip(final_conf, 0.35, 0.95))
+
+        return final_pred, final_conf
+
     def prepare_sequences(self, prices: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """
         准备时序数据
@@ -572,8 +905,9 @@ class SequenceTower:
         val_dataset = TensorDataset(val_X, val_y)
         val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
 
-        # 构建模型
-        self.model = self.build_model(input_size=self.feature_size)
+        # 构建模型（集成训练时复用已有模型）
+        if not getattr(self, '_ensemble_keep_model', False):
+            self.model = self.build_model(input_size=self.feature_size)
         criterion = nn.MSELoss()
         optimizer = torch.optim.Adam(self.model.parameters(), lr=learning_rate, weight_decay=1e-5)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='min', factor=0.5, patience=5)
