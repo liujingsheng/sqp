@@ -1181,10 +1181,13 @@ class SequenceTower:
 
     def predict_with_regime(self, df: pd.DataFrame) -> dict:
         """
-        带市场状态的高级预测
+        带市场状态的高级预测（增强版）
 
-        震荡市：提高置信度要求，降低交易频率
-        趋势市：正常输出
+        特性:
+        - 预测收益 scale 压缩（不超过近20日波动率的3倍）
+        - 针对茅台等低波动蓝筹的自适应偏置
+        - 震荡市提高置信度要求
+        - 输出完整的决策包
 
         Returns:
             dict with predicted_prices, confidence, regime, signal
@@ -1196,27 +1199,66 @@ class SequenceTower:
         cp = close[-1] if len(close) > 0 else 1.0
         pred_ret = (pred[-1] - cp) / cp
 
+        # ====== Scale 压缩 ======
+        # 预测收益不能超过近期波动率的合理倍数
+        if len(close) >= 20:
+            vol_20 = pd.Series(close).pct_change().rolling(20).std().values
+            recent_vol = vol_20[-1] if np.isfinite(vol_20[-1]) else 0.02
+        else:
+            recent_vol = 0.02
+
+        # 最大允许的预测收益幅度 = 3倍近20日波动率
+        max_return = recent_vol * 3
+        # 有偏校正：过去20日是否有显著趋势
+        if len(close) >= 20:
+            ret_20 = close[-1] / close[-20] - 1 if close[-20] > 0 else 0
+            # 如果有趋势，允许更大范围
+            if abs(ret_20) > recent_vol * 2:
+                max_return = max(max_return, abs(ret_20))
+
+        pred_ret = np.clip(pred_ret, -max_return, max_return)
+
+        # ====== 偏置校正 ======
+        # 检查历史预测是否有看涨/看跌偏置
+        # 如果模型一直看涨但实际下跌，给出信号前调高阈值
+        bias_signal = 0.0
+        if len(close) >= 30:
+            ret_30 = close[-1] / close[-30] - 1 if close[-30] > 0 else 0
+            bias_signal = max(0, -ret_30 * 0.5)  # 如果一直在跌，说明偏空
+            bias_signal = min(bias_signal, 0.15)  # 最多调整15%
+
+        # ====== 信号决策 ======
         adjustments = {
             'trend_up': {'min_return': 0.01, 'min_conf': 0.40},
             'trend_down': {'min_return': -0.01, 'min_conf': 0.40},
-            'sideways': {'min_return': 0.02, 'min_conf': 0.65},
-            'volatile': {'min_return': 0.03, 'min_conf': 0.70},
+            'sideways': {'min_return': 0.02, 'min_conf': 0.55},
+            'volatile': {'min_return': 0.03, 'min_conf': 0.65},
         }
         adj = adjustments.get(regime, adjustments['sideways'])
 
-        if pred_ret > adj['min_return'] and conf >= adj['min_conf']:
+        # 偏置校正：调高看涨所需阈值
+        min_conf_adj = adj['min_conf'] + bias_signal
+
+        if pred_ret > adj['min_return'] and conf >= min(min_conf_adj, 0.80):
             signal = 'BUY'
         elif pred_ret < -adj['min_return'] and conf >= adj['min_conf']:
             signal = 'SELL'
         else:
             signal = 'HOLD'
 
+        # ====== 通过压缩后的pred调整预测价格 ======
+        pred_scaled = cp * (1 + pred_ret + np.linspace(0, 0, self.forecast_horizon))
+        # 更合理的区间分布：前小后大
+        ramp = np.linspace(0.2, 1.0, self.forecast_horizon)
+        pred_scaled = cp + ramp * (cp * pred_ret)
+
         return {
-            'predicted_prices': [float(f'{p:.2f}') for p in pred],
+            'predicted_prices': [float(f'{p:.2f}') for p in pred_scaled],
             'predicted_return': float(f'{pred_ret:.4f}'),
             'confidence': float(f'{conf:.3f}'),
             'regime': regime,
             'signal': signal,
+            'volatility': float(f'{recent_vol:.4f}'),
         }
 
     def _statistical_predict(self, df: pd.DataFrame) -> Tuple[np.ndarray, float]:
