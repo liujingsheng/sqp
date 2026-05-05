@@ -739,71 +739,173 @@ class SequenceTower:
 
     def _calculate_confidence(self, df: pd.DataFrame, attention_weights=None) -> float:
         """
-        计算预测置信度 (基于 5 个因子)
+        计算预测置信度 (P0-3 增强版: 6因子 + 非线性融合)
 
         因子:
-        1. 波动率 - 低波动率=高置信度
-        2. 趋势稳定性 - 稳定趋势=高置信度
-        3. 成交量 - 放量=高置信度
-        4. 策略一致性 - attention 集中度=高置信度
-        5. 动量 - 强动量=高置信度
+        1. 波动率状态 - 低波=高信
+        2. 趋势质量 - ADX/趋势一致性
+        3. 成交量确认 - 放量同向=高信
+        4. Attention集中度 - 模型内部
+        5. 动量强度 - 强动量=趋势信号强
+        6. 特征扩散度 - 多指标一致=高信
 
         Args:
             df: 包含 close, volume 的 DataFrame
-            attention_weights: torch tensor 或 None(当 torch 不可用时)
+            attention_weights: torch tensor 或 None
         """
-        close = df['close']
-        volume = df['volume']
+        close = df['close'].values
+        volume = df['volume'].values
+        n = len(df)
 
-        # 1. 波动率因子
-        if len(df) >= 20:
-            volatility = close.pct_change().rolling(20).std().iloc[-1]
-            vol_score = np.clip(1 - volatility * 5, 0.3, 1.0)  # 低波动=高分
+        # 1. 波动率状态 (相对波动分级)
+        if n >= 30:
+            returns = pd.Series(close).pct_change().values
+            vol_short = np.std(returns[-10:])  # 短期
+            vol_long = np.std(returns[-30:])   # 长期
+            vol_ratio = vol_short / (vol_long + 1e-8)
+            # 波动率扩张 → 不确定性大 → 低信
+            # 波动率压缩 → 方向明确 → 高信
+            if vol_short < 0.5 * vol_long:
+                vol_score = 0.85  # 压缩
+            elif vol_short > 1.5 * vol_long:
+                vol_score = 0.45  # 扩张
+            else:
+                vol_score = 0.65  # 正常
         else:
-            vol_score = 0.5
+            vol_score = 0.55
 
-        # 2. 趋势稳定性
-        if len(df) >= 20:
-            ma20 = close.rolling(20).mean()
-            trend_strength = abs(close.iloc[-1] / ma20.iloc[-1] - 1)
-            trend_score = np.clip(1 - trend_strength * 10, 0.3, 1.0)
+        # 2. 趋势质量
+        if n >= 20:
+            # 检查是否有多头排列
+            ma5 = pd.Series(close).rolling(5).mean().values[-1]
+            ma10 = pd.Series(close).rolling(10).mean().values[-1]
+            ma20 = pd.Series(close).rolling(20).mean().values[-1] if n >= 20 else 0
+            current_p = close[-1]
+
+            alignment = 0
+            if current_p > ma5:
+                alignment += 1
+            if ma5 > ma10:
+                alignment += 1
+            if ma10 > ma20 and n >= 20:
+                alignment += 1
+
+            # ADX 辅助
+            if 'adx_14' in df.columns:
+                adx_val = df['adx_14'].values[-1]
+                if np.isfinite(adx_val):
+                    trend_quality = alignment / 3.0 * 0.6 + min(adx_val / 50, 1.0) * 0.4
+                else:
+                    trend_quality = alignment / 3.0
+            else:
+                trend_quality = alignment / 3.0
+
+            trend_score = 0.4 + trend_quality * 0.5
         else:
-            trend_score = 0.5
+            trend_score = 0.55
 
-        # 3. 成交量因子
-        if len(df) >= 10:
-            vol_avg_5 = volume.iloc[-5:].mean()
-            vol_avg_10 = volume.iloc[-10:-5].mean()
-            vol_change = vol_avg_5 / vol_avg_10 - 1 if vol_avg_10 > 0 else 0
-            vol_score = np.clip(0.5 + vol_change * 2, 0.3, 1.0)
+        # 3. 成交量确认 (量价关系可靠性)
+        if n >= 10:
+            ret_5d = pd.Series(close).pct_change(5).values[-1]
+            vol_ma5 = np.mean(volume[-5:])
+            vol_ma20 = np.mean(volume[-20:]) if n >= 20 else vol_ma5
+            vol_ratio = vol_ma5 / (vol_ma20 + 1e-8)
+
+            if not np.isfinite(ret_5d):
+                ret_5d = 0
+
+            # 上涨放量 = 上涨信号可靠
+            if ret_5d > 0 and vol_ratio > 1.2:
+                vol_conf_score = 0.80
+            # 下跌缩量 = 下跌信号但不那么可靠
+            elif ret_5d < 0 and vol_ratio < 0.8:
+                vol_conf_score = 0.55
+            # 平稳 = 中等
+            else:
+                vol_conf_score = 0.65
         else:
-            vol_score = 0.5
+            vol_conf_score = 0.55
 
-        # 4. Attention 集中度 (模型内部)
+        # 4. Attention 集中度
         if TORCH_AVAILABLE and attention_weights is not None:
             aw = attention_weights.cpu().numpy().flatten()
-            attention_concentration = np.max(aw)  # 最大 attention 权重
-            attention_score = np.clip(attention_concentration * 2, 0.3, 1.0)
+            if len(aw) > 0:
+                # 计算熵的倒数作为集中度指标
+                eps = 1e-8
+                ent = -np.sum(aw * np.log(aw + eps))
+                max_ent = np.log(len(aw))
+                # 熵越低=集中度高=模型确定性强
+                conc = 1 - (ent / (max_ent + eps))
+                attention_score = 0.4 + conc * 0.5
+            else:
+                attention_score = 0.55
         else:
-            attention_score = 0.5
+            attention_score = 0.55
 
-        # 5. 动量因子
-        if len(df) >= 10:
-            momentum = close.iloc[-1] / close.iloc[-10] - 1
-            momentum_score = np.clip(0.5 + abs(momentum) * 5, 0.3, 1.0)
+        # 5. 动量强度 (确认趋势可靠性)
+        if n >= 20:
+            mom_10 = close[-1] / close[-10] - 1 if np.isfinite(close[-10]) else 0
+            mom_20 = close[-1] / close[-20] - 1 if np.isfinite(close[-20]) else 0
+            abs_mom = (abs(mom_10) + abs(mom_20)) / 2
+            if abs_mom > 0.05:
+                momentum_score = 0.75
+            elif abs_mom > 0.02:
+                momentum_score = 0.60
+            else:
+                momentum_score = 0.50
         else:
-            momentum_score = 0.5
+            momentum_score = 0.50
 
-        # 加权平均
-        confidence = (
-            vol_score * 0.20 +
-            trend_score * 0.25 +
-            vol_score * 0.15 +
-            attention_score * 0.25 +
-            momentum_score * 0.15
-        )
+        # 6. 特征扩散度 (新增: 多指标一致性)
+        # 检查多个技术指标是否指向同一方向
+        consensus_count = 0
+        consensus_total = 0
 
-        return np.clip(confidence, 0.40, 0.95)
+        if 'rsi_14' in df.columns:
+            rsi_v = df['rsi_14'].values[-1]
+            if np.isfinite(rsi_v):
+                consensus_total += 1
+                if (rsi_v > 60 and ret_5d > 0) or (rsi_v < 40 and ret_5d < 0):
+                    consensus_count += 1
+
+        if 'macd_hist' in df.columns and n >= 2:
+            mh = df['macd_hist'].values[-1]
+            mh_prev = df['macd_hist'].values[-2]
+            if np.isfinite(mh) and np.isfinite(mh_prev):
+                consensus_total += 1
+                if (mh > 0 and mh_prev > mh) or (mh < 0 and mh_prev < mh):
+                    consensus_count += 1  # MACD柱状图加速=确认方向
+
+        if 'kdj_j' in df.columns and n >= 2:
+            kj = df['kdj_j'].values[-1]
+            if np.isfinite(kj):
+                consensus_total += 1
+                if (kj > 100 and ret_5d > 0) or (kj < 0 and ret_5d < 0):
+                    consensus_count += 1
+
+        if consensus_total > 0:
+            consensus_ratio = consensus_count / consensus_total
+            diffusion_score = 0.45 + consensus_ratio * 0.35
+        else:
+            diffusion_score = 0.55
+
+        # --- 非线性融合 (Geometric mean of weighted logs) ---
+        scores = {
+            'vol': vol_score,
+            'trend': trend_score,
+            'vol_confirm': vol_conf_score,
+            'attention': attention_score,
+            'momentum': momentum_score,
+            'diffusion': diffusion_score,
+        }
+        weights = [0.18, 0.22, 0.15, 0.18, 0.12, 0.15]
+        names = ['vol', 'trend', 'vol_confirm', 'attention', 'momentum', 'diffusion']
+
+        # Log-space geometric mean (非线性压缩极端值)
+        log_sum = sum(w * np.log(max(scores[n], 0.2)) for n, w in zip(names, weights))
+        confidence = np.exp(log_sum)
+
+        return float(np.clip(confidence, 0.35, 0.95))
 
     def save(self, path: str):
         """
@@ -924,3 +1026,472 @@ class SequenceTower:
             'predicted_return': predicted_return,
             'confidence': confidence
         }
+
+
+# ======================================================================
+# P1-1: 多尺度时序塔 (Multi-Scale Sequence Tower)
+# 三组 LSTM 分别编码 20/60/120 天时序，拼接后预测
+# ======================================================================
+
+if TORCH_AVAILABLE:
+
+    class MultiScaleAttentionModel(nn.Module):
+        """三尺度 LSTM+Attention 模型
+
+        架构:
+          短期 (20天) → LSTM → Attention → 64维
+          中期 (60天) → LSTM → Attention → 64维
+          长期 (120天) → LSTM → Attention → 64维
+          拼接 192维 → FC → Dropout → FC → 预测
+        """
+
+        def __init__(self, input_size, hidden_size, num_layers, scale_windows,
+                     forecast_horizon, dropout):
+            super().__init__()
+            self.scale_windows = scale_windows  # [20, 60, 120]
+            self.hidden_size = hidden_size
+
+            # 每个尺度独立 LSTM + Attention
+            self.lstms = nn.ModuleList()
+            self.attentions = nn.ModuleList()
+            for _ in scale_windows:
+                lstm = nn.LSTM(
+                    input_size=input_size,
+                    hidden_size=hidden_size,
+                    num_layers=num_layers,
+                    batch_first=True,
+                    bidirectional=True,
+                    dropout=dropout if num_layers > 1 else 0
+                )
+                attn = AttentionLayer(hidden_size * 2)
+                self.lstms.append(lstm)
+                self.attentions.append(attn)
+
+            # 融合层
+            fusion_size = len(scale_windows) * hidden_size * 2  # 每尺度一个双向hidden
+            self.dropout = nn.Dropout(dropout)
+            self.fc1 = nn.Linear(fusion_size, hidden_size * 2)
+            self.fc2 = nn.Linear(hidden_size * 2, hidden_size)
+            self.fc3 = nn.Linear(hidden_size, forecast_horizon)
+            self.relu = nn.ReLU()
+
+            # 初始化权重（避免 NaN）
+            self._init_weights()
+
+        def _init_weights(self):
+            """Xavier 初始化所有可训练层"""
+            for name, param in self.named_parameters():
+                if 'weight_ih' in name:
+                    nn.init.xavier_uniform_(param)
+                elif 'weight_hh' in name:
+                    nn.init.orthogonal_(param)
+                elif 'bias' in name:
+                    nn.init.zeros_(param)
+            for fc in [self.fc1, self.fc2, self.fc3]:
+                nn.init.xavier_uniform_(fc.weight)
+                nn.init.zeros_(fc.bias)
+
+        def forward(self, x_short, x_mid, x_long):
+            """
+            Args:
+                x_short: [batch, 20, features] 短期
+                x_mid:   [batch, 60, features] 中期
+                x_long:  [batch, 120, features] 长期
+            """
+            scale_out = []
+            scale_attns = []
+
+            for lstm, attn, x in zip(self.lstms, self.attentions,
+                                     [x_short, x_mid, x_long]):
+                lstm_out, _ = lstm(x)
+                context, aw = attn(lstm_out)
+                scale_out.append(context)
+                scale_attns.append(aw)
+
+            # 拼接各尺度上下文
+            fused = torch.cat(scale_out, dim=1)  # [batch, 3*hidden*2]
+
+            # FC 层
+            out = self.dropout(fused)
+            out = self.relu(self.fc1(out))
+            out = self.dropout(out)
+            out = self.relu(self.fc2(out))
+            out = self.fc3(out)
+
+            # 返回各尺度最后一个时间步的注意力权重
+            # 分别返回 (batch, seq_20), (batch, seq_60), (batch, seq_120)
+            return out, scale_attns
+
+
+class MultiScaleSequenceTower(SequenceTower):
+    """多尺度时序预测塔 (P1-1)
+
+    使用 20/60/120 天三尺度 LSTM 分别编码，
+    拼接多尺度特征后预测。相比单尺度60天，能同时
+    捕捉短期波动、中期趋势和长期周期。
+    """
+
+    def __init__(self, sequence_length: int = 60, forecast_horizon: int = 5,
+                 hidden_size: int = 64, num_layers: int = 2, dropout: float = 0.3,
+                 feature_size: int = 35):
+        super().__init__(
+            sequence_length=sequence_length,
+            forecast_horizon=forecast_horizon,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            dropout=dropout,
+            feature_size=feature_size
+        )
+        self.scale_windows = [20, 60, 120]  # 三尺度
+        self.is_pretrained = False
+
+    def _extract_features_at_scale(self, df: pd.DataFrame) -> np.ndarray:
+        """
+        提取多尺度特征（每个尺度独立提取）
+        返回: [T, 35] 特征矩阵，和单尺度一致。
+        三尺度共享 feature 计算，只是序列长度不同。
+        """
+        features = self.extract_features(df)
+        # 确保无 NaN/Inf
+        features = np.nan_to_num(features, nan=0.0, posinf=50.0, neginf=-50.0)
+        # 抑制极端值（Winsorize 到 99.7% 分位 ≈ 3σ）
+        for c in range(features.shape[1]):
+            col = features[:, c]
+            lo, hi = np.percentile(col, [0.15, 99.85])
+            features[:, c] = np.clip(col, lo, hi)
+        return features
+
+    def _prepare_multi_scale_sequences(self, features: np.ndarray,
+                                        prices: np.ndarray) -> list:
+        """
+        对每个尺度准备序列样本
+
+        Returns:
+            [(X_short, X_mid, X_long, y)] 每个样本是 tuple of (T-len+1, ...)
+            其中 X_short: [T-120+1, 20, 35] 等
+        """
+        max_window = max(self.scale_windows)
+        n_samples = len(features) - max_window - self.forecast_horizon + 1
+        if n_samples <= 0:
+            return []
+
+        result = []
+        for i in range(n_samples):
+            end = i + max_window
+            short = features[end - 20:end] if end >= 20 else features[:end]
+            mid = features[end - 60:end] if end >= 60 else features[:end]
+            long = features[end - 120:end] if end >= 120 else features[:end]
+            target = prices[end:end + self.forecast_horizon]
+
+            # 短序列 padding 到标准长度
+            short = self._pad_sequence(short, 20)
+            mid = self._pad_sequence(mid, 60)
+            long = self._pad_sequence(long, 120)
+
+            result.append((short, mid, long, target))
+
+        return result
+
+    @staticmethod
+    def _pad_sequence(arr: np.ndarray, target_len: int) -> np.ndarray:
+        """序列长度不足时用前向 padding"""
+        if len(arr) >= target_len:
+            return arr[-target_len:]
+        pad = np.repeat(arr[:1], target_len - len(arr), axis=0) if len(arr) > 0 else np.zeros((target_len, arr.shape[1] if arr.ndim > 1 else 1))
+        if arr.ndim > 1:
+            return np.concatenate([pad, arr], axis=0)
+        return np.concatenate([pad, arr])
+
+    def build_model(self, input_size: int = 5):
+        """构建三尺度 LSTM+Attention 模型"""
+        if not TORCH_AVAILABLE:
+            return None
+
+        model = MultiScaleAttentionModel(
+            input_size=input_size,
+            hidden_size=self.hidden_size,
+            num_layers=self.num_layers,
+            scale_windows=self.scale_windows,
+            forecast_horizon=self.forecast_horizon,
+            dropout=self.dropout
+        )
+        return model.to(self.device)
+
+    def train(self, df: pd.DataFrame, epochs: int = 100, batch_size: int = 32,
+              learning_rate: float = 0.001):
+        """
+        训练多尺度模型
+        """
+        if not TORCH_AVAILABLE:
+            print("⚠️  PyTorch 未安装, 跳过多尺度训练")
+            self.is_trained = True
+            return
+
+        print(f"开始训练 多尺度 LSTM+Attention 模型...")
+        print(f"  尺度: {self.scale_windows}, 特征维: {self.feature_size}")
+        print(f"  设备: {self.device}")
+
+        # 提取特征
+        features = self._extract_features_at_scale(df)
+        prices = df['close'].values
+
+        # 准备多尺度序列
+        sequences = self._prepare_multi_scale_sequences(features, prices)
+        if len(sequences) < 10:
+            print(f"⚠️  样本不足 ({len(sequences)}), 回退到父类训练")
+            return super().train(df, epochs, batch_size, learning_rate)
+
+        # 拆分为 numpy array
+        X_short = np.array([s[0] for s in sequences], dtype=np.float32)
+        X_mid = np.array([s[1] for s in sequences], dtype=np.float32)
+        X_long = np.array([s[2] for s in sequences], dtype=np.float32)
+        y = np.array([s[3] for s in sequences], dtype=np.float32)
+
+        # 归一化特征（全局 Z-score）
+        all_feats = np.concatenate([
+            X_short.reshape(-1, X_short.shape[-1]),
+            X_mid.reshape(-1, X_mid.shape[-1]),
+            X_long.reshape(-1, X_long.shape[-1]),
+        ], axis=0)
+        self.feat_mean = all_feats.mean(axis=0, keepdims=True).reshape(1, 1, -1)
+        self.feat_std = all_feats.std(axis=0, keepdims=True).reshape(1, 1, -1) + 1e-6
+
+        X_short = (X_short - self.feat_mean) / self.feat_std
+        X_mid = (X_mid - self.feat_mean) / self.feat_std
+        X_long = (X_long - self.feat_mean) / self.feat_std
+
+        # 归一化目标价格（用最后一个时间步的价格）
+        self.price_mean = float(np.mean(y[:, -1]))
+        self.price_std = max(float(np.std(y[:, -1])), 1.0)
+        y_normalized = (y - self.price_mean) / self.price_std
+
+        # 检查 NaN
+        if np.isnan(X_short).any():
+            print("  ⚠️ NaN 检测到, Force Clip")
+            X_short = np.nan_to_num(X_short, 0)
+            X_mid = np.nan_to_num(X_mid, 0)
+            X_long = np.nan_to_num(X_long, 0)
+
+        # 梯度裁剪更严格
+        GRAD_CLIP = 0.5
+
+        # 转换为 Tensor
+        import torch
+        Xs_t = torch.FloatTensor(X_short).to(self.device)
+        Xm_t = torch.FloatTensor(X_mid).to(self.device)
+        Xl_t = torch.FloatTensor(X_long).to(self.device)
+        y_t = torch.FloatTensor(y_normalized).to(self.device)
+
+        # 划分验证集 (最后15%)
+        val_size = max(1, int(len(Xs_t) * 0.15))
+        batch_train = batch_size
+
+        train_indices = list(range(len(Xs_t) - val_size))
+        val_indices = list(range(len(Xs_t) - val_size, len(Xs_t)))
+
+        # 构建模型
+        self.model = self.build_model(input_size=self.feature_size)
+        criterion = nn.MSELoss()
+        optimizer = torch.optim.Adam(self.model.parameters(), lr=learning_rate,
+                                     weight_decay=1e-5)
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer, mode='min', factor=0.5, patience=5
+        )
+
+        best_val_loss = float('inf')
+        patience_counter = 0
+        max_patience_samples = 3  # 每5轮检查一次，3次无改善即停 = 15轮
+        val_check_interval = 5
+
+        for epoch in range(epochs):
+            # 训练
+            self.model.train()
+            np.random.shuffle(train_indices)
+            total_loss = 0
+            n_batches = 0
+
+            for i in range(0, len(train_indices), batch_train):
+                batch_idx = train_indices[i:i + batch_train]
+                optimizer.zero_grad()
+                pred, _ = self.model(
+                    Xs_t[batch_idx], Xm_t[batch_idx], Xl_t[batch_idx]
+                )
+                loss = criterion(pred, y_t[batch_idx])
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+                optimizer.step()
+                total_loss += loss.item()
+                n_batches += 1
+
+            avg_loss = total_loss / max(n_batches, 1)
+            scheduler.step(avg_loss)
+
+            # 验证
+            if (epoch + 1) % val_check_interval == 0 or epoch == 0:
+                self.model.eval()
+                val_loss = 0
+                with torch.no_grad():
+                    for i in range(0, len(val_indices), batch_train):
+                        batch_idx = val_indices[i:i + batch_train]
+                        pred, _ = self.model(
+                            Xs_t[batch_idx], Xm_t[batch_idx], Xl_t[batch_idx]
+                        )
+                        val_loss += criterion(pred, y_t[batch_idx]).item()
+
+                avg_val_loss = val_loss / max(len(val_indices) // batch_train + 1, 1)
+
+                if avg_val_loss < best_val_loss:
+                    best_val_loss = avg_val_loss
+                    patience_counter = 0
+                    if hasattr(self, 'model') and self.model is not None:
+                        self._best_state = {
+                            k: v.clone() for k, v in self.model.state_dict().items()
+                        }
+                else:
+                    patience_counter += 1
+                    if patience_counter >= max_patience_samples:
+                        print(f"⏹ 多尺度早停于 epoch {epoch+1} "
+                              f"(val={avg_val_loss:.6f}, best={best_val_loss:.6f})")
+                        if hasattr(self, '_best_state'):
+                            self.model.load_state_dict(self._best_state)
+                        break
+
+                if (epoch + 1) % 10 == 0 or epoch == 0:
+                    print(f"  Epoch {epoch+1}/{epochs} | Train: {avg_loss:.6f} | "
+                          f"Val: {avg_val_loss:.6f} | Best: {best_val_loss:.6f}")
+
+        # 恢复最佳模型
+        if hasattr(self, '_best_state') and self._best_state is not None:
+            self.model.load_state_dict(self._best_state)
+
+        self.is_trained = True
+        print(f"✅ 多尺度时序塔训练完成, 样本数:{len(Xs_t)}, "
+              f"最佳验证 Loss: {best_val_loss:.6f}")
+
+    def predict(self, df: pd.DataFrame) -> tuple:
+        """
+        多尺度预测
+
+        Args:
+            df: 包含 close, high, low, volume 的 DataFrame
+
+        Returns:
+            (predicted_prices, confidence)
+        """
+        if not self.is_trained:
+            raise ValueError("模型未训练，请先调用 train()")
+
+        if not TORCH_AVAILABLE or self.model is None:
+            return self._statistical_predict(df)
+
+        # 提取特征
+        features = self._extract_features_at_scale(df)
+
+        # 取最后 120 天数据
+        max_w = max(self.scale_windows)
+        if len(features) < max_w:
+            pad = np.zeros((max_w - len(features), features.shape[1]), dtype=np.float32)
+            features = np.concatenate([pad, features], axis=0)
+
+        short = self._pad_sequence(features[-20:], 20)
+        mid = self._pad_sequence(features[-60:], 60)
+        long = self._pad_sequence(features[-120:], 120)
+
+        # 归一化
+        X_short = short[np.newaxis, :, :].astype(np.float32)
+        X_mid = mid[np.newaxis, :, :].astype(np.float32)
+        X_long = long[np.newaxis, :, :].astype(np.float32)
+
+        if self.feat_mean is not None and self.feat_std is not None:
+            X_short = (X_short - self.feat_mean) / self.feat_std
+            X_mid = (X_mid - self.feat_mean) / self.feat_std
+            X_long = (X_long - self.feat_mean) / self.feat_std
+
+        # 预测
+        self.model.eval()
+        with torch.no_grad():
+            Xs_t = torch.FloatTensor(X_short).to(self.device)
+            Xm_t = torch.FloatTensor(X_mid).to(self.device)
+            Xl_t = torch.FloatTensor(X_long).to(self.device)
+            pred, _ = self.model(Xs_t, Xm_t, Xl_t)
+            pred_normalized = pred.cpu().numpy().flatten()
+
+        # 反归一化
+        if self.price_std is not None and self.price_mean is not None:
+            predicted_prices = pred_normalized * self.price_std + self.price_mean
+        else:
+            current_price = df['close'].values[-1]
+            predicted_prices = pred_normalized * current_price * 0.1 + current_price
+
+        # 置信度
+        confidence = self._calculate_confidence(df)
+
+        return predicted_prices, confidence
+
+    def save(self, path: str):
+        """保存多尺度模型"""
+        if not TORCH_AVAILABLE or self.model is None:
+            return
+
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        torch.save({
+            'model_type': 'MultiScaleSequenceTower',
+            'model_state_dict': self.model.state_dict(),
+            'is_trained': self.is_trained,
+            'scale_windows': self.scale_windows,
+            'sequence_length': self.sequence_length,
+            'forecast_horizon': self.forecast_horizon,
+            'hidden_size': self.hidden_size,
+            'num_layers': self.num_layers,
+            'feature_size': self.feature_size,
+            'feat_mean': self.feat_mean,
+            'feat_std': self.feat_std,
+            'price_mean': self.price_mean,
+            'price_std': self.price_std,
+        }, path)
+
+        print(f"多尺度模型已保存到:{path}")
+
+    def load(self, path: str) -> bool:
+        """加载多尺度模型"""
+        path = Path(path)
+        if not path.exists():
+            return super().load(path)
+
+        try:
+            checkpoint = torch.load(path, map_location='cpu', weights_only=False)
+
+            model_type = checkpoint.get('model_type', '')
+            if model_type != 'MultiScaleSequenceTower':
+                # 不是多尺度模型，尝试父类加载
+                return super().load(path)
+
+            self.scale_windows = checkpoint.get('scale_windows', self.scale_windows)
+            self.feature_size = checkpoint.get('feature_size', self.feature_size)
+            self.forecast_horizon = checkpoint.get('forecast_horizon', self.forecast_horizon)
+            self.hidden_size = checkpoint.get('hidden_size', self.hidden_size)
+            self.num_layers = checkpoint.get('num_layers', self.num_layers)
+            self.feat_mean = checkpoint.get('feat_mean', None)
+            self.feat_std = checkpoint.get('feat_std', None)
+            self.price_mean = checkpoint.get('price_mean', None)
+            self.price_std = checkpoint.get('price_std', None)
+
+            self.model = self.build_model(self.feature_size)
+            ckpt_state = checkpoint['model_state_dict']
+            missed = self.model.load_state_dict(ckpt_state, strict=False)
+            self.model.eval()
+            self.is_trained = checkpoint.get('is_trained', True)
+
+            if missed.missing_keys or missed.unexpected_keys:
+                print(f"  ⚠️ 多尺度模型加载: miss={len(missed.missing_keys)}, "
+                      f"unexpect={len(missed.unexpected_keys)}")
+
+            self.is_pretrained = True
+            print(f"多尺度模型已加载:{path}")
+            return True
+
+        except Exception as e:
+            print(f"多尺度模型加载失败, 回退父类: {e}")
+            return super().load(path)

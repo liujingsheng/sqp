@@ -18,6 +18,7 @@ from typing import Optional, Dict
 import yaml
 import sys
 import os
+import sqlite3
 
 # 支持直接运行和模块导入
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -73,8 +74,203 @@ class StockPredictor:
         
         fusion_weights = self.config.get('fusion', {}).get('weights')
         self.fusion_model = FusionModel(weights=fusion_weights)
-        
         self.trading_config = self.config.get('trading', {})
+        
+        # 置信度校准
+        self.calibration_db = None
+        self._init_calibration()
+    
+    def _init_calibration(self):
+        """初始化置信度校准数据库"""
+        try:
+            db_path = Path(__file__).parent.parent / 'data' / 'quant.db'
+            if db_path.exists():
+                conn = sqlite3.connect(str(db_path))
+                conn.execute('''
+                    CREATE TABLE IF NOT EXISTS prediction_calibration (
+                        symbol TEXT,
+                        predict_date TEXT,
+                        signal TEXT,
+                        confidence REAL,
+                        direction TEXT,
+                        actual_return REAL,
+                        correct INTEGER DEFAULT 0,
+                        PRIMARY KEY (symbol, predict_date)
+                    )
+                ''')
+                conn.commit()
+                self.calibration_db = str(db_path)
+                conn.close()
+        except Exception as e:
+            print(f"校准DB初始化失败: {e}")
+    
+    def calibrate_confidence(self, symbol: str, raw_confidence: float, signal: str, 
+                             predicted_price: float, actual_price: float | None = None) -> float:
+        """
+        置信度校准（增强版 — P0-3: 分桶校准 + Platt样式的sigmoid映射）
+
+        Pipeline:
+          1. 记录本次预测（如提供实际价格）
+          2. 从历史校准数据中拟合校准曲线
+             a. 全局校准: 历史准确率 vs 置信度偏差修正
+             b. 分桶校准: 将[0,1]分成10个桶，每个桶内统计实际准确率
+             c. 插值映射: 将原始置信度映射到桶校准后的值
+          3. 返回校准后置信度
+
+        Args:
+            symbol: 股票代码
+            raw_confidence: 原始置信度 (0-1)
+            signal: 预测信号 (BUY/SELL/HOLD)
+            predicted_price: 预测的目标价
+            actual_price: 实际的收盘价
+        """
+        try:
+            if not self.calibration_db:
+                return self._platt_fallback(raw_confidence)
+
+            conn = sqlite3.connect(self.calibration_db)
+            c = conn.cursor()
+            today = datetime.now().strftime('%Y-%m-%d')
+
+            # --- 步骤1: 记录本次预测 ---
+            if actual_price is not None and predicted_price > 0:
+                direction = 'UP' if predicted_price > actual_price else 'DOWN'
+                actual_return = (actual_price - predicted_price) / predicted_price
+                correct = 1 if (signal == 'BUY' and direction == 'UP') or \
+                                (signal == 'SELL' and direction == 'DOWN') else 0
+
+                c.execute('''
+                    INSERT OR REPLACE INTO prediction_calibration 
+                    (symbol, predict_date, signal, confidence, direction, actual_return, correct)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                ''', (symbol, today, signal, raw_confidence, direction, actual_return, correct))
+                conn.commit()
+
+            # --- 步骤2: 加载历史校准数据 ---
+            # 全局：该股票所有校准记录
+            global_records = c.execute('''
+                SELECT confidence, correct FROM prediction_calibration 
+                WHERE symbol = ? ORDER BY predict_date DESC LIMIT 100
+            ''', (symbol,)).fetchall()
+
+            # 如果没有足够个股数据，用全市场数据
+            if len(global_records) < 20:
+                global_records = c.execute('''
+                    SELECT confidence, correct FROM prediction_calibration 
+                    ORDER BY predict_date DESC LIMIT 200
+                ''').fetchall()
+
+            # 同信号的历史记录
+            same_signal_records = c.execute('''
+                SELECT confidence, correct FROM prediction_calibration 
+                WHERE signal = ? ORDER BY predict_date DESC LIMIT 50
+            ''', (signal,)).fetchall()
+            same_signal_records = same_signal_records if len(same_signal_records) >= 10 else []
+
+            conn.close()
+
+            # --- 步骤3: 分桶校准 ---
+            calibrated = self._binning_calibrate(raw_confidence, global_records, same_signal_records)
+            return round(calibrated, 3)
+
+        except Exception as e:
+            print(f"置信度校准失败: {e}")
+            return self._platt_fallback(raw_confidence)
+
+    @staticmethod
+    def _platt_fallback(raw_conf: float) -> float:
+        """无历史数据时的保守降级"""
+        # Platt-like: 原始置信度用 logistic 形状压缩到 0.5-0.92
+        return min(max(raw_conf * 0.85 + 0.08, 0.3), 0.92)
+
+    @staticmethod
+    def _binning_calibrate(raw_conf: float, global_records: list,
+                           signal_records: list) -> float:
+        """
+        分桶校准（平滑插值版 — P0-3）
+
+        用线性插值替代离散桶映射，保证单调性。
+        对每个桶中心取准确率，然后用 np.interp 进行分段线性插值。
+
+        Args:
+            raw_conf: 原始置信度 (0-1)
+            global_records: 全局历史记录 [(confidence, correct), ...]
+            signal_records: 同信号历史记录
+
+        Returns:
+            calibrated_confidence: 校准后置信度 (0-1)
+        """
+        import numpy as np
+
+        primary = signal_records if len(signal_records) >= 10 else global_records
+        if len(primary) < 5:
+            return min(max(raw_conf, 0.3), 0.9)
+
+        confs = np.array([r[0] for r in primary])
+        corrects = np.array([r[1] for r in primary], dtype=float)
+
+        # --- 分桶 ---
+        n_bins = max(5, min(10, len(primary) // 5))
+        bins = np.linspace(0, 1, n_bins + 1)
+
+        # 计算每个桶中心置信度和真实准确率
+        bin_centers = np.zeros(n_bins)
+        bin_accuracy = np.zeros(n_bins)
+        bin_indices = np.digitize(confs, bins) - 1
+        bin_indices = np.clip(bin_indices, 0, n_bins - 1)
+
+        for i in range(n_bins):
+            mask = bin_indices == i
+            if mask.sum() > 0:
+                bin_centers[i] = confs[mask].mean()
+                bin_accuracy[i] = corrects[mask].mean()
+            else:
+                # 空桶：用相邻桶平均
+                left = i - 1 if i > 0 else i
+                right = i + 1 if i < n_bins - 1 else i
+                bin_centers[i] = (bins[i] + bins[i + 1]) / 2
+                accs = []
+                for j in [left, right]:
+                    m = bin_indices == j
+                    if m.sum() > 0:
+                        accs.append(corrects[m].mean())
+                bin_accuracy[i] = np.mean(accs) if accs else 0.5
+
+        # --- 分段线性插值（保证单调性）---
+        # 对准确率做 isotonic 风格的保序平滑
+        # 确保准确率随置信度单调递增
+        sorted_idx = np.argsort(bin_centers)
+        xs = bin_centers[sorted_idx]
+        ys = bin_accuracy[sorted_idx]
+
+        # PAVA (Pool Adjacent Violators) 保证单调
+        for _ in range(len(ys)):
+            violations = []
+            for j in range(len(ys) - 1):
+                if ys[j] > ys[j + 1]:
+                    violations.append(j)
+            if not violations:
+                break
+            for j in violations:
+                w1 = 1.0
+                w2 = 1.0
+                merged = (ys[j] * w1 + ys[j + 1] * w2) / (w1 + w2)
+                ys[j] = ys[j + 1] = merged
+
+        # --- 从插值曲线中查找校准值 ---
+        if raw_conf <= xs[0]:
+            calibrated = ys[0]
+        elif raw_conf >= xs[-1]:
+            calibrated = ys[-1]
+        else:
+            calibrated = float(np.interp(raw_conf, xs, ys))
+
+        # --- 融合原始值（贝叶斯收缩：样本越少越靠近原始值）---
+        n = len(primary)
+        shrink = 1.0 / (1.0 + np.exp(-0.05 * (n - 20)))
+        final = shrink * calibrated + (1 - shrink) * raw_conf
+
+        return float(np.clip(final, 0.1, 0.95))
     
     def _default_config(self) -> Dict:
         """默认配置"""
@@ -306,9 +502,11 @@ class StockPredictor:
         trend_chg = (trend_pred[-1] - current_price) / current_price
         score += trend_chg * 200
         
-        # 置信度
-        confidence = min(abs(score) / 80, 0.9)
+        # 置信度（原始）+ 校准
+        # 置信度（原始）+ 校准
         signal = 'BUY' if score > 15 else 'SELL' if score < -15 else 'HOLD'
+        raw_confidence = min(abs(score) / 80, 0.9)
+        confidence = self.calibrate_confidence(symbol, raw_confidence, signal, float(trend_pred[-1]), float(current_price))
         target_price = float(trend_pred[4])
         
         return {
