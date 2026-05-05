@@ -1,8 +1,9 @@
 """
 训练管道 — 单只/批量训练，进度查询
 """
-import sys, os, time, json, threading, signal
+import sys, os, time, json, threading, signal, sqlite3, numpy as np
 from pathlib import Path
+from datetime import datetime, timedelta
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.predictor import StockPredictor as _StockPredictor

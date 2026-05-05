@@ -625,7 +625,37 @@ function clearLog() {
   // 训练状态检查
   checkTrainingStatus();
   setInterval(checkTrainingStatus, 15000);
+  // 启动时从后端同步持仓
+  syncPortfolioFromDB();
 })();
+
+function syncPortfolioFromDB() {
+  fetch(API + '/api/portfolio')
+    .then(function(r){return r.json();})
+    .then(function(data){
+      if (!data || !data.positions) return;
+      var positions = {};
+      var dp = data.positions;
+      for (var i = 0; i < dp.length; i++) {
+        var p = dp[i];
+        var curVal = p.current_value || 0;
+        var qty = p.quantity || 0;
+        positions[p.stock_code] = {
+          symbol: p.stock_code,
+          name: p.name || p.stock_code,
+          quantity: qty,
+          avg_cost: p.avg_cost || 0,
+          current_price: qty > 0 ? curVal / qty : (p.avg_cost || 0)
+        };
+      }
+      var balance = data.account ? (data.account.current_balance || 100000) : 100000;
+      PORTFOLIO.cash = balance;
+      PORTFOLIO.positions = positions;
+      localStorage.setItem('portfolio', JSON.stringify(PORTFOLIO));
+      loadPortfolio();
+    })
+    .catch(function(){});
+}
 
 function checkTrainingStatus() {
   fetch(API + '/api/training/progress')
@@ -2283,8 +2313,36 @@ function logPortfolio(){
   PORTFOLIO.values=PORTFOLIO.values||[100000];
   if(PORTFOLIO.values.length>100)PORTFOLIO.values.shift();
   PORTFOLIO.values.push(total);
+  // 存本地
   localStorage.setItem('portfolio',JSON.stringify(PORTFOLIO));
+  // 同步到后端数据库
+  syncPortfolioToDB();
   loadPortfolio();updateStats();
+}
+
+function syncPortfolioToDB() {
+  // 将本地持仓同步到后端数据库
+  var posList = Object.values(PORTFOLIO.positions || {});
+  for (var i = 0; i < posList.length; i++) {
+    var p = posList[i];
+    fetch(API + '/api/portfolio/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: p.symbol,
+        name: p.name || p.symbol,
+        quantity: p.quantity,
+        avg_cost: p.avg_cost,
+        current_price: p.current_price
+      })
+    }).catch(function(){});
+  }
+  // 同步余额
+  fetch(API + '/api/portfolio/balance', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ balance: PORTFOLIO.cash || 0 })
+  }).catch(function(){});
 }
 
 var buyModalSelected = {code: '', name: '', price: 0};  // 买入弹窗选中的股票

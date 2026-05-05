@@ -96,7 +96,7 @@ def get_predictions(limit=50, symbol=None, days=7):
     if symbol:
         c.execute('''
             SELECT * FROM predictions 
-            WHERE symbol = ? 
+            WHERE stock_code = ? 
             ORDER BY created_at DESC 
             LIMIT ?
         ''', (symbol, limit))
@@ -128,9 +128,9 @@ def update_position(symbol, name, quantity, avg_cost, current_price):
     c = conn.cursor()
     pnl = (current_price - avg_cost) * quantity
     c.execute('''
-        INSERT OR REPLACE INTO positions (symbol, name, quantity, avg_cost, current_price, pnl, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    ''', (symbol, name, quantity, avg_cost, current_price, pnl))
+        INSERT OR REPLACE INTO positions (stock_code, quantity, avg_cost, current_value, pnl, updated_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ''', (symbol, quantity, avg_cost, round(current_price * quantity, 2), pnl))
     conn.commit()
     conn.close()
 
@@ -138,7 +138,7 @@ def get_positions():
     """获取所有持仓"""
     conn = get_conn()
     c = conn.cursor()
-    c.execute('SELECT * FROM positions WHERE quantity > 0 ORDER BY symbol')
+    c.execute('SELECT * FROM positions WHERE quantity > 0 ORDER BY stock_code')
     rows = c.fetchall()
     conn.close()
     return [dict(row) for row in rows]
@@ -147,7 +147,7 @@ def get_position(symbol):
     """获取单只持仓"""
     conn = get_conn()
     c = conn.cursor()
-    c.execute('SELECT * FROM positions WHERE symbol = ?', (symbol,))
+    c.execute('SELECT * FROM positions WHERE stock_code = ?', (symbol,))
     row = c.fetchone()
     conn.close()
     return dict(row) if row else None
@@ -156,7 +156,7 @@ def remove_position(symbol):
     """删除持仓"""
     conn = get_conn()
     c = conn.cursor()
-    c.execute('DELETE FROM positions WHERE symbol = ?', (symbol,))
+    c.execute('DELETE FROM positions WHERE stock_code = ?', (symbol,))
     conn.commit()
     conn.close()
 
@@ -190,7 +190,7 @@ def get_trades(limit=100, symbol=None):
     if symbol:
         c.execute('''
             SELECT * FROM trades 
-            WHERE symbol = ? 
+            WHERE stock_code = ? 
             ORDER BY traded_at DESC 
             LIMIT ?
         ''', (symbol, limit))

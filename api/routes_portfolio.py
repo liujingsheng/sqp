@@ -70,3 +70,31 @@ async def get_statistics():
     """获取统计数据"""
     stats = get_stats()
     return stats
+
+@router.post("/portfolio/update")
+async def update_portfolio_position(req: dict):
+    """更新单只持仓"""
+    try:
+        symbol = req.get("symbol", "")
+        name = req.get("name", symbol)
+        quantity = int(req.get("quantity", 0))
+        avg_cost = float(req.get("avg_cost", 0))
+        current_price = float(req.get("current_price", 0))
+        update_position(symbol, name, quantity, avg_cost, current_price)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "message": str(e)}
+
+@router.post("/portfolio/balance")
+async def update_portfolio_balance(req: dict):
+    """更新账户余额"""
+    try:
+        balance = float(req.get("balance", 100000))
+        from data.db import get_conn
+        conn = get_conn()
+        conn.execute("UPDATE account SET current_balance=?, updated_at=CURRENT_TIMESTAMP WHERE id=1", (balance,))
+        conn.commit()
+        conn.close()
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "message": str(e)}
