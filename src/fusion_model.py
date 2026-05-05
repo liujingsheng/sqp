@@ -375,7 +375,7 @@ class FusionModel:
             except Exception as e:
                 print(f"⚠️ Transformer 塔分析失败：{e}")
         
-        # 5. 融合
+        # 5. 融合（四塔融合）
         fused_prices, fused_conf, fused_score = self.fuse(
             sequence_pred=seq_pred,
             sequence_conf=seq_conf,
@@ -389,6 +389,26 @@ class FusionModel:
             transformer_conf=transformer_conf,
             transformer_attention=transformer_attn
         )
+        
+        # 5.5 LSTM → SVR 两阶段修正
+        try:
+            from src.lstm_svr import LSTM_SVR_Ensemble
+            _svr = LSTM_SVR_Ensemble()
+            if price_df is not None and len(price_df) >= 50:
+                hist = price_df.copy().reset_index(drop=True)
+                closes = hist['close'].values
+                n_train = min(40, len(closes) - 5)
+                if n_train > 20:
+                    # 用简化方法：直接用最近价格模拟 "LSTM 预测" 序列
+                    lstm_sim = np.array([closes[max(0,i-5)] for i in range(len(closes))])
+                    train_result = _svr.train(hist, lstm_sim, validation_split=0.2)
+                    if train_result.get('trained'):
+                        corrected, mag = _svr.correct(fused_prices, hist.tail(20).copy())
+                        if mag < 0.5:
+                            fused_prices = corrected
+                            print(f"✅ LSTM→SVR: val_MAE={train_result.get('val_mae',0):.2f}, val_R2={train_result.get('val_r2',0):.3f}, 修正幅度={mag*100:.1f}%")
+        except Exception as e:
+            print(f"⚠️ SVR 修正跳过: {e}")
         
         # 6. 生成信号
         signal = self.generate_signal(fused_score, fused_conf)

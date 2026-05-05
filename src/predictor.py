@@ -1,3 +1,11 @@
+def _get_backend_log():
+    try:
+        import builtins as _b
+        if hasattr(_b, '_web_log'):
+            return _b._web_log
+    except: pass
+    return lambda msg, level='INFO': None
+
 """
 主预测器 - 统一接口
 """

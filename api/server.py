@@ -56,6 +56,7 @@ class PredictRequest(BaseModel):
 
 class PredictResponse(BaseModel):
     symbol: str
+    name: str = ""
     current_price: float
     signal: str
     confidence: float
@@ -104,6 +105,42 @@ async def startup():
     print("✅ 缓存初始化完成")
 
 # ====== 首页 ======
+from fastapi.responses import JSONResponse
+import logging
+# 日志由 launcher.py 统一管理，这里仅保留 logger 引用
+_logger = logging.getLogger("webapp")
+
+from pydantic import BaseModel
+
+class LogEntry(BaseModel):
+    msg: str
+    type: str = ""
+
+@app.post("/api/log")
+async def write_log(entry: LogEntry):
+    """接收前端日志并写入文件"""
+    try:
+        level_map = {"err": "ERROR", "warn": "WARNING", "ok": "INFO"}
+        level = level_map.get(entry.type, "INFO")
+        _logger.log(getattr(logging, level), entry.msg)
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+@app.get("/api/log/history")
+async def get_log_history(lines: int = 100):
+    """读取最近日志"""
+    try:
+        log_path = Path(__file__).parent.parent / "logs" / "webapp.log"
+        if not log_path.exists():
+            return {"lines": []}
+        with open(log_path, "r", encoding="utf-8") as f:
+            all_lines = f.readlines()
+        return {"lines": all_lines[-lines:]}
+    except Exception as e:
+        return {"lines": [], "error": str(e)}
+
+
 @app.get("/", response_class=HTMLResponse)
 async def root():
     web_index = Path(__file__).parent.parent / 'web' / 'index.html'
@@ -181,11 +218,33 @@ async def predict_post(req: PredictRequest):
     result = await _do_predict(req.symbol, req.save)
     return PredictResponse(**result)
 
+
+def _lookup_stock_name(symbol: str) -> str:
+    """从 stock_pool.json 查找股票名称（支持多种 symbol 格式）"""
+    try:
+        pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+        with open(pool_path) as f:
+            pool = json.load(f)
+        watchlist = pool.get('watchlist', [])
+        query = symbol.upper().strip()
+        for ext in ['.SH', '.SZ', '.BJ', '.HK']:
+            if query.endswith(ext) and query[:-3].isdigit():
+                query = ext[1:] + query[:-3]
+                break
+        bare_code = query.replace('.SH','').replace('.SZ','').replace('.BJ','').replace('.HK','')
+        for stock in watchlist:
+            s = stock.get('symbol', '').upper()
+            if s == query or s[2:] == bare_code:
+                return stock.get('name', symbol)
+    except Exception:
+        pass
+    return symbol
+
 async def _do_predict(symbol: str, save: bool = True):
     try:
         # Validate symbol
         if not symbol or not any(c.isdigit() for c in symbol):
-            return {"symbol": symbol, "signal": "HOLD", "confidence": 0, "current_price": 0, "predictions_5d": [], "factor_value": 0, "factor_momentum": 0, "factor_quality": 0, "factor_sentiment": 0, "transformer_conf": 0, "error": "无效的股票代码"}
+            return {"symbol": symbol, "name": _lookup_stock_name(symbol), "signal": "HOLD", "confidence": 0, "current_price": 0, "predictions_5d": [], "factor_value": 0, "factor_momentum": 0, "factor_quality": 0, "factor_sentiment": 0, "transformer_conf": 0, "error": "无效的股票代码"}
         result = predictor.predict(symbol, days=120)
 
         signal = result.signal if hasattr(result, 'signal') else result.get('signal', 'HOLD')
@@ -210,8 +269,10 @@ async def _do_predict(symbol: str, save: bool = True):
         pred_5d = [{"day": i+1, "price": round(p, 2), "return": round(r*100, 2)}
                    for i, (p, r) in enumerate(zip(prices[:5], returns[:5]))]
 
+        stock_name = _lookup_stock_name(symbol)
         resp = {
             "symbol": symbol,
+            "name": stock_name,
             "current_price": round(float(price), 2),
             "signal": signal,
             "confidence": round(float(confidence) * 100, 2),
@@ -766,6 +827,7 @@ class PredictRequest(BaseModel):
 
 class PredictResponse(BaseModel):
     symbol: str
+    name: str = ""
     current_price: float
     signal: str
     confidence: float
@@ -895,7 +957,7 @@ async def _do_predict(symbol: str, save: bool = True):
     try:
         # Validate symbol
         if not symbol or not any(c.isdigit() for c in symbol):
-            return {"symbol": symbol, "signal": "HOLD", "confidence": 0, "current_price": 0, "predictions_5d": [], "factor_value": 0, "factor_momentum": 0, "factor_quality": 0, "factor_sentiment": 0, "transformer_conf": 0, "error": "无效的股票代码"}
+            return {"symbol": symbol, "name": _lookup_stock_name(symbol), "signal": "HOLD", "confidence": 0, "current_price": 0, "predictions_5d": [], "factor_value": 0, "factor_momentum": 0, "factor_quality": 0, "factor_sentiment": 0, "transformer_conf": 0, "error": "无效的股票代码"}
         result = predictor.predict(symbol, days=120)
 
         signal = result.signal if hasattr(result, 'signal') else result.get('signal', 'HOLD')
@@ -920,8 +982,10 @@ async def _do_predict(symbol: str, save: bool = True):
         pred_5d = [{"day": i+1, "price": round(p, 2), "return": round(r*100, 2)}
                    for i, (p, r) in enumerate(zip(prices[:5], returns[:5]))]
 
+        stock_name = _lookup_stock_name(symbol)
         resp = {
             "symbol": symbol,
+            "name": stock_name,
             "current_price": round(float(price), 2),
             "signal": signal,
             "confidence": round(float(confidence) * 100, 2),

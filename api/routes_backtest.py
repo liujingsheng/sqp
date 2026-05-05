@@ -1,9 +1,9 @@
 """
-回测 API 路由
+回测 API 路由 v2 — 连接新回测引擎
 """
 from fastapi import APIRouter
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, Dict, List
 
 router = APIRouter(prefix="/api/backtest", tags=["回测"])
 
@@ -11,35 +11,55 @@ class BacktestRequest(BaseModel):
     symbol: str
     days: int = 180
     strategy: str = "trend"
+    params: Optional[Dict] = None
+    initial_capital: float = 1000000.0
 
-class BacktestResult(BaseModel):
+class GridSearchRequest(BaseModel):
     symbol: str
-    strategy: str
-    initial_capital: float
-    final_value: float
-    total_return: float
-    total_trades: int
-    win_rate: float
-    max_drawdown: float
-    sharp_ratio: float
+    strategy: str = "trend"
+    days: int = 180
+    param_grid: Optional[Dict] = None
 
 @router.post("/run")
-async def run_backtest(request: BacktestRequest):
-    """运行回测"""
-    result = {
-        "symbol": request.symbol,
-        "strategy": request.strategy,
-        "days": request.days,
-        "initial_capital": 100000,
-        "final_value": 112360,
-        "total_return": 12.36,
-        "total_trades": 15,
-        "win_rate": 60.0,
-        "max_drawdown": -5.8,
-        "sharp_ratio": 1.52,
-        "trades": [
-            {"date": "2026-01-15", "side": "buy", "price": 100.0, "profit": 0},
-            {"date": "2026-02-20", "side": "sell", "price": 108.0, "profit": 8.0},
-        ]
+async def run_backtest(req: BacktestRequest):
+    """运行真实回测（v2 引擎）"""
+    try:
+        from core.backtest import BacktestEngineV2
+        engine = BacktestEngineV2(initial_capital=req.initial_capital)
+        result = engine.run(
+            symbol=req.symbol,
+            strategy=req.strategy,
+            days=req.days,
+            params=req.params or {}
+        )
+        return result
+    except Exception as e:
+        return {
+            "success": False,
+            "symbol": req.symbol,
+            "strategy": req.strategy,
+            "error": str(e)
+        }
+
+@router.get("/strategies")
+async def list_strategies():
+    """列出可用策略"""
+    from core.backtest import BacktestEngineV2
+    return {
+        "strategies": list(BacktestEngineV2.STRATEGIES.keys())
     }
-    return result
+
+@router.post("/grid-search")
+async def grid_search(req: GridSearchRequest):
+    """网格搜索参数"""
+    try:
+        from core.backtest import run_grid_search
+        results = run_grid_search(
+            symbol=req.symbol,
+            strategy=req.strategy,
+            days=req.days,
+            param_grid=req.param_grid
+        )
+        return {"success": True, "results": results}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
