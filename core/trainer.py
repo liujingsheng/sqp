@@ -106,7 +106,7 @@ def train_single(symbol, name=''):
         price_df['symbol'] = full_symbol
         
         # V5.4: 训练轮数优化 80→120
-        epochs = 120
+        epochs = 200  # V6.0: 120→200 (+67%)
         TRAINING_STATUS['progress']['step'] = f'LSTM 训练中 ({epochs}轮)...'
         predictor.sequence_tower.train(price_df, epochs=epochs)
         predictor.sequence_tower.save(MODELS_DIR / f'{model_name}.pth')

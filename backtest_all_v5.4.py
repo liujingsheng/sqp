@@ -41,7 +41,7 @@ def backtest_all():
     print('=' * 80)
     print()
     print(f'回测配置:')
-    print(f'  周期：180 天')
+    print(f'  周期：360 天')
     print(f'  策略：均线趋势 (MA5/MA20)')
     print(f'  初始资金：¥100,000')
     print(f'  股票数量：待加载...')
@@ -79,7 +79,7 @@ def backtest_all():
         
         try:
             # 回测
-            result = engine.run(symbol, 'trend', days=180, 
+            result = engine.run(symbol, 'trend', days=360, 
                                params={'short_ma': 5, 'long_ma': 20, 'threshold': 0.005})
             
             m = result.get('metrics', {})

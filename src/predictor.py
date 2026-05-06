@@ -30,6 +30,7 @@ from sentiment_tower import SentimentTower
 from transformer_pytorch import TransformerTowerPyTorch as TransformerTowerEnhanced
 from fusion_model import FusionModel, PredictionResult
 from accuracy_enhancer import AccuracyEnhancer
+from prediction_filter import PredictionFilter, create_tower_votes
 from model_optimizer import ModelOptimizer, get_optimized_weights
 
 
@@ -81,6 +82,7 @@ class StockPredictor:
         
         # V5.2: 准确率增强器
         self.accuracy_enhancer = AccuracyEnhancer()
+        self.prediction_filter = PredictionFilter()  # V6.0
         
         # V5.4: 模型优化器
         self.model_optimizer = ModelOptimizer()
