@@ -483,31 +483,13 @@ class StockPredictor:
             else:
                 raise
         
-        # 6. 置信度校准（Platt 校准）
+        # 6. 置信度校准已移除 (V7.3)
         _raw_conf = result.confidence
-        result.confidence = self._calibrate_confidence(result.confidence)
+        # result.confidence = self._calibrate_confidence(result.confidence)
         if abs(result.confidence - _raw_conf) > 0.05:
             print(f'[置信度校准] {_raw_conf:.2%} → {result.confidence:.2%}')
         
-        # 7. 跳空置信度打折
-        if _gap_warning:
-            _gap_pct = _gap_warning[1]
-            _gap_dir = _gap_warning[0]
-            # 跳空越大折扣越多：10%跳空 → 置信度打7折，20%跳空打5折
-            _gap_discount = max(0.3, 1.0 - _gap_pct / 30)
-            _orig_conf = result.confidence
-            result.confidence *= _gap_discount
-            print(f'[跳空折扣] 原置信度={_orig_conf:.1%}, 折扣={_gap_discount:.2f}x, '
-                  f'调整后={result.confidence:.1%}')
-            
-            # 如果预测方向和跳空方向一致（跳空涨+模型看涨），维持不变
-            # 如果预测方向和跳空方向相反（跳空涨+模型看跌），信号改HOLD
-            _pred_up = result.signal == 'BUY'
-            _real_up = _gap_dir == 'up'
-            if _pred_up != _real_up and _gap_pct > 5:
-                print(f'[信号修正] 模型{result.signal}与跳空{_gap_dir.upper()}方向相反, '
-                      f'信号改为HOLD (跳空>5%, 模型不可信)')
-                result.signal = 'HOLD'
+        # 7. 跳空折扣已移除 (V7.3) - 削弱信号
         
         return result
     
