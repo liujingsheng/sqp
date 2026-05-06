@@ -22,9 +22,9 @@ class PredictionFilter:
     """预测过滤器 V6.0"""
     
     def __init__(self):
-        # V6.3: 平衡过滤
-        self.min_confidence = 0.65  # 最低置信度
-        self.agreement_threshold = 0.60  # 一致性阈值
+        # V6.4: 原始阈值
+        self.min_confidence = 0.55  # 最低置信度
+        self.agreement_threshold = 0.50  # 一致性阈值
         
     def filter(self, tower_votes: list, base_signal: str, base_confidence: float) -> Tuple[str, float]:
         """
