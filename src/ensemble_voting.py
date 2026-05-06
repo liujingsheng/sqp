@@ -47,21 +47,34 @@ class EnsembleVoting:
             return 'HOLD', 0.5
 
 
+def float_to_signal(val: float) -> str:
+    """将 float 转换为信号"""
+    if val > 0.6:
+        return 'BUY'
+    elif val < 0.4:
+        return 'SELL'
+    else:
+        return 'HOLD'
+
 def ensemble_predict(sequence_result, factor_result, transformer_result) -> Tuple[str, float]:
     """
     便捷函数：3 塔集成预测
     
     Args:
         sequence_result: (signal, confidence)
-        factor_result: (signal, confidence)
-        transformer_result: (signal, confidence)
+        factor_result: (factor_score: float, confidence) 或 (signal, confidence)
+        transformer_result: (transformer_score: float, confidence) 或 (signal, confidence)
     
     Returns:
         (final_signal, final_confidence)
     """
     ensemble = EnsembleVoting()
     
-    signals = [sequence_result[0], factor_result[0], transformer_result[0]]
+    # 转换 factor 和 transformer 的 float 为信号
+    factor_sig = factor_result[0] if isinstance(factor_result[0], str) else float_to_signal(factor_result[0])
+    transformer_sig = transformer_result[0] if isinstance(transformer_result[0], str) else float_to_signal(transformer_result[0])
+    
+    signals = [sequence_result[0], factor_sig, transformer_sig]
     confidences = [sequence_result[1], factor_result[1], transformer_result[1]]
     
     return ensemble.predict(signals, confidences)
