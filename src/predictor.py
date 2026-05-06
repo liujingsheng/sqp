@@ -30,7 +30,7 @@ from sentiment_tower import SentimentTower
 from transformer_pytorch import TransformerTowerPyTorch as TransformerTowerEnhanced
 from fusion_model import FusionModel, PredictionResult
 from accuracy_enhancer import AccuracyEnhancer
-from prediction_filter import PredictionFilter, create_tower_votes
+# V6.0 过滤层已移除 - 导致全部 HOLD
 from model_optimizer import ModelOptimizer, get_optimized_weights
 
 
@@ -82,7 +82,7 @@ class StockPredictor:
         
         # V5.2: 准确率增强器
         self.accuracy_enhancer = AccuracyEnhancer()
-        self.prediction_filter = PredictionFilter()  # V6.0
+        # self.prediction_filter = PredictionFilter()  # V6.0 已移除
         
         # V5.4: 模型优化器
         self.model_optimizer = ModelOptimizer()
@@ -482,23 +482,7 @@ class StockPredictor:
                 result.confidence = enhanced_conf
                 result.enhancement_metadata = metadata
             
-            # V6.0: 应用预测过滤层 (多塔投票 + 高阈值)
-            tower_votes = create_tower_votes(
-                sequence_signal=result.signal,
-                sequence_conf=result.confidence,
-                factor_signal=result.factor_signal,
-                factor_conf=0.5,
-                transformer_signal=result.transformer_signal,
-                transformer_conf=0.5,
-                weights=self.fusion_model.weights
-            )
-            filtered_signal, filtered_conf = self.prediction_filter.filter(
-                tower_votes, result.signal, result.confidence
-            )
-            if filtered_signal != result.signal or abs(filtered_conf - result.confidence) > 0.05:
-                print(f'[V6.0 过滤] {result.signal}→{filtered_signal} 置信度：{result.confidence:.2f}→{filtered_conf:.2f}')
-            result.signal = filtered_signal
-            result.confidence = filtered_conf
+            # V6.0 过滤层已移除 - 导致全部 HOLD
                     
         except (ValueError, RuntimeError) as e:
             error_msg = str(e)
