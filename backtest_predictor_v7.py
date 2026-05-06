@@ -77,7 +77,8 @@ def backtest():
                     hold_count += 1
                     verdict = "➖"
                 
-                total += 1
+                if signal != 'HOLD':
+                    total += 1
                 win_rate = correct / total * 100 if total > 0 else 0
                 
                 trades.append({'signal': signal, 'return': actual_return, 'correct': verdict})
