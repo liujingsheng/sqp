@@ -316,8 +316,14 @@ body{font-family:var(--font-ui);background:var(--bg);color:var(--text);padding-b
       <div style="font-size:13px;opacity:0.6">从待训练池或搜索添加</div>
     </div>
   </div>
-  <!-- 预测排序按钮 + 结果区（放在前面） -->
-  <button class="btn" onclick="predictSortPool()" style="margin-bottom:8px;background:var(--bg-elevated);color:var(--accent)">📊 预测排序</button>
+  <!-- 排序选项栏 -->
+  <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+    <button class="btn btn-sm" onclick="predictSortPool()" style="padding:6px 12px;width:auto;font-size:12px;min-height:36px;background:var(--bg-elevated);color:var(--accent)">📊 批量预测</button>
+    <button class="btn btn-sm btn-outline" onclick="setPoolSort('signal')" id="sort-signal" style="padding:6px 12px;width:auto;font-size:12px;min-height:36px">📈 按信号</button>
+    <button class="btn btn-sm btn-outline" onclick="setPoolSort('conf')" id="sort-conf" style="padding:6px 12px;width:auto;font-size:12px;min-height:36px">📊 按置信度</button>
+    <button class="btn btn-sm btn-outline" onclick="setPoolSort('code')" id="sort-code" style="padding:6px 12px;width:auto;font-size:12px;min-height:36px">🔤 按代码</button>
+    <button class="btn btn-sm btn-outline" onclick="setPoolSort('name')" id="sort-name" style="padding:6px 12px;width:auto;font-size:12px;min-height:36px">🅰️ 按名称</button>
+  </div>
   <div id="pool-sort-result" style="margin-bottom:10px"></div>
   <div id="stock-list" style="padding-top:2px"></div>
 </div>
@@ -1062,6 +1068,25 @@ function selectBacktestStock(code,name){
 // ====== 候选池（全新设计） ======
 var poolData = [];
 var poolSector = '';  // 当前选中的行业
+var poolSortKey = '';  // signal/conf/code/name
+var poolSortResults = []; // 缓存预测排序结果
+
+function setPoolSort(key) {
+  poolSortKey = key;
+  // 高亮当前选中按钮
+  var btns = ['sort-signal','sort-conf','sort-code','sort-name'];
+  for (var si = 0; si < btns.length; si++) {
+    var el = document.getElementById(btns[si]);
+    if (el) el.style.borderColor = btns[si].includes(key) ? 'var(--accent)' : 'var(--border)';
+  }
+  
+  var div = document.getElementById('pool-sort-result');
+  if (!poolSortResults || poolSortResults.length === 0) {
+    predictSortPool();
+    return;
+  }
+  renderSortedPool(poolSortResults, key);
+}
 var poolQuery = '';   // 当前搜索文本
 
 function loadStocksPage() {
@@ -1437,7 +1462,8 @@ function predictSortPool() {
       clearInterval(checkInterval);
       poolSorting = false;
       stopped = true;
-      renderSortedResults(results, div);
+      poolSortResults = results;
+      renderSortedPool(results, poolSortKey);
       // 去重后保存
       var seen = {};
       var deduped = [];
@@ -1455,7 +1481,7 @@ function predictSortPool() {
     clearInterval(checkInterval);
     poolSorting = false;
     stopped = true;
-    renderSortedResults(results, div);
+    renderSortedPool(results, poolSortKey);
     var seen = {};
     var deduped = [];
     for (var di = 0; di < results.length; di++) {
@@ -1467,10 +1493,28 @@ function predictSortPool() {
   }, 120000);
 }
 
-function renderSortedResults(results, div) {
-  // 按综合得分降序排序
-  results.sort(function(a, b) { return (b.score || 0) - (a.score || 0); });
+function renderSortedPool(results, sortKey) {
+  var div = document.getElementById('pool-sort-result');
   
+  // 根据排序键排序
+  if (sortKey === 'signal') {
+    var order = {'BUY': 0, 'HOLD': 1, 'SELL': 2, '--': 3};
+    results.sort(function(a, b) { return (order[a.signal] || 9) - (order[b.signal] || 9); });
+  } else if (sortKey === 'conf') {
+    results.sort(function(a, b) { return (b.conf || 0) - (a.conf || 0); });
+  } else if (sortKey === 'code') {
+    results.sort(function(a, b) { return (a.code || '').localeCompare(b.code || ''); });
+  } else if (sortKey === 'name') {
+    results.sort(function(a, b) { return (a.name || '').localeCompare(b.name || ''); });
+  } else {
+    // 默认按综合得分
+    results.sort(function(a, b) { return (b.score || 0) - (a.score || 0); });
+  }
+  
+  renderSortedResults(results, div);
+}
+
+function renderSortedResults(results, div) {
   if (results.length === 0) {
     div.innerHTML = '<div class="empty" style="padding:12px 0">暂无预测结果</div>';
     return;
@@ -1514,7 +1558,6 @@ function renderSortedResults(results, div) {
   logLine('📊 排序结果: 共 ' + results.length + ' 只 | BUY ' + buyCount + ' SELL ' + sellCount + ' HOLD ' + holdCount, 'info');
   
   // 同时将结果应用到候选池列表（替换原始列表，按排序从高到低显示）
-  renderPoolSorted(results);
   logLine('📊 候选池预测完成: ' + results.length + ' 只 (买入' + buyCount + ' 卖出' + sellCount + ' 持有' + holdCount + ')', 'info');
 }
 
