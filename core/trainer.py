@@ -105,8 +105,10 @@ def train_single(symbol, name=''):
         price_df = predictor.data_loader.load_price_data(full_symbol, days=365)
         price_df['symbol'] = full_symbol
         
-        TRAINING_STATUS['progress']['step'] = 'LSTM 训练中 (80 轮)...'
-        predictor.sequence_tower.train(price_df, epochs=80)
+        # V5.4: 训练轮数优化 80→120
+        epochs = 120
+        TRAINING_STATUS['progress']['step'] = f'LSTM 训练中 ({epochs}轮)...'
+        predictor.sequence_tower.train(price_df, epochs=epochs)
         predictor.sequence_tower.save(MODELS_DIR / f'{model_name}.pth')
         
         elapsed = time.time() - start

@@ -1,5 +1,5 @@
-# 股票量化预测系统 V5.3 配置
-# V5.3: 特征工程增强 + 技术指标集成
+# 股票量化预测系统 V5.4 配置
+# V5.4: 全面优化 (训练轮数/权重优化/历史校准)
 
 data:
   source: akshare
@@ -12,8 +12,8 @@ model:
   lstm_hidden: 128
   lstm_layers: 2
   dropout: 0.3
-  epochs: 80
-  early_stop_patience: 15
+  epochs: 120              # V5.4: 80→120 (+50%)
+  early_stop_patience: 20  # V5.4: 15→20
 
 fusion:
   weights:
@@ -44,6 +44,18 @@ features:
   rsi_weight: 0.12
   bb_weight: 0.10
   ma_weight: 0.15
+
+# V5.4 模型优化
+optimizer:
+  enabled: true
+  dynamic_weights: true
+  record_predictions: true
+  base_weights:
+    sequence: 0.30
+    factor: 0.30
+    sentiment: 0.20
+    transformer: 0.20
+  market_regime_adjustment: true
 
 trading:
   threshold: 0.02

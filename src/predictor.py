@@ -30,6 +30,7 @@ from sentiment_tower import SentimentTower
 from transformer_pytorch import TransformerTowerPyTorch as TransformerTowerEnhanced
 from fusion_model import FusionModel, PredictionResult
 from accuracy_enhancer import AccuracyEnhancer
+from model_optimizer import ModelOptimizer, get_optimized_weights
 
 
 class StockPredictor:
@@ -73,12 +74,16 @@ class StockPredictor:
         # 尝试加载已训练的 Transformer 模型
         self.transformer_tower.load()
         
+        # V5.4: 获取优化后的权重
         fusion_weights = self.config.get('fusion', {}).get('weights')
         self.fusion_model = FusionModel(weights=fusion_weights)
         self.trading_config = self.config.get('trading', {})
         
         # V5.2: 准确率增强器
         self.accuracy_enhancer = AccuracyEnhancer()
+        
+        # V5.4: 模型优化器
+        self.model_optimizer = ModelOptimizer()
         
         # 置信度校准
         self.calibration_db = None
@@ -442,6 +447,15 @@ class StockPredictor:
             if _gap_warning:
                 print(f'[跳空预警] {_gap_warning[0].upper()} {_gap_warning[1]:.1f}%, 预测置信度将自动打折')
             
+            # V5.4: 动态权重优化
+            market_regime = self._detect_market_regime(price_df)
+            optimized_weights = get_optimized_weights(symbol, market_regime)
+            print(f'[V5.4 权重优化] 市场={market_regime} 权重 seq={optimized_weights["sequence"]:.2f} factor={optimized_weights["factor"]:.2f} sent={optimized_weights["sentiment"]:.2f} trans={optimized_weights["transformer"]:.2f}')
+            
+            # 临时更新融合模型权重
+            original_weights = self.fusion_model.weights.copy()
+            self.fusion_model.weights = optimized_weights
+            
             # 获取基础预测结果
             result = self.fusion_model.predict(
                 sequence_tower=self.sequence_tower,
@@ -451,6 +465,9 @@ class StockPredictor:
                 price_df=price_df,
                 news_list=news_list
             )
+            
+            # 恢复原始权重
+            self.fusion_model.weights = original_weights
             
             # V5.2: 应用准确率增强器
             use_enhancer = self.config.get('enhancer', {}).get('enabled', True)
@@ -498,6 +515,28 @@ class StockPredictor:
                 result.signal = 'HOLD'
         
         return result
+    
+    def _detect_market_regime(self, price_df) -> str:
+        """检测市场状态"""
+        if len(price_df) < 20:
+            return 'normal'
+        
+        close = price_df['close']
+        ma20 = close.iloc[-20:].mean()
+        ma60 = close.iloc[-60:].mean() if len(close) >= 60 else ma20
+        current = close.iloc[-1]
+        
+        vol_20d = close.iloc[-20:].pct_change().std()
+        change_20d = (current - close.iloc[-20]) / close.iloc[-20] if len(close) >= 20 else 0
+        
+        if vol_20d > 0.04:
+            return 'volatile'
+        elif change_20d > 0.1 and current > ma20 > ma60:
+            return 'bull'
+        elif change_20d < -0.1 and current < ma20 < ma60:
+            return 'bear'
+        else:
+            return 'sideways'
     
     def _statistical_predict(self, price_df, symbol, news_list=None):
         """
