@@ -16,7 +16,7 @@ class AccuracyEnhancer:
     
     def __init__(self):
         # 置信度阈值（动态）
-        self.base_threshold = 0.70  # V6.0: 0.55→0.70 大幅提升
+        self.base_threshold = 0.80  # V6.1: 0.70→0.80 更严格
         
         # 异常检测参数
         self.zscore_threshold = 2.5

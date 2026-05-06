@@ -45,9 +45,9 @@ class FusionModel:
             weights: 各塔权重 {'sequence': 0.30, 'factor': 0.30, 'sentiment': 0.20, 'transformer': 0.20}
         """
         self.weights = weights or {
-            'sequence': 0.50,   # V6.0: 时序预测 (最稳定)
-            'factor': 0.30,     # 因子分析
-            'sentiment': 0.00,  # V6.0: 移除 (噪音太大)
+            'sequence': 0.60,   # V6.1: 时序预测 (最稳定) 50%→60%
+            'factor': 0.20,     # V6.1: 因子分析 30%→20%
+            'sentiment': 0.00,  # 移除 (噪音太大)
             'transformer': 0.20 # Transformer 注意力 (模式识别)
         }
         
