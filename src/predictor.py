@@ -310,7 +310,8 @@ class StockPredictor:
         raw_conf = np.clip(raw_conf, 0.001, 0.999)
         logit = np.log(raw_conf / (1 - raw_conf))
         # 校准公式: logit_cal = a * logit + b
-        a, b = 1.98, -0.87
+        # 基于2026-05-06重训后50只/2695样本拟合
+        a, b = 0.135, 0.176
         cal_logit = a * logit + b
         calibrated = 1 / (1 + np.exp(-cal_logit))
         return float(calibrated)

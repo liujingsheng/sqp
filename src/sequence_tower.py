@@ -915,7 +915,7 @@ class SequenceTower:
         best_loss = float('inf')
         best_val_loss = float('inf')
         patience_counter = 0
-        max_patience = 15
+        max_patience = 20
         val_check_interval = 5  # 每5轮验证一次
 
         for epoch in range(epochs):
@@ -1141,6 +1141,12 @@ class SequenceTower:
             # 实时反归一化
             current_price = df['close'].values[-1]
             predicted_prices = pred_normalized * current_price * 0.1 + current_price
+        
+        # 限制极端预测值: 5日内波动不超过±20%
+        current_price = float(df['close'].values[-1])
+        max_price = current_price * 1.20
+        min_price = current_price * 0.80
+        predicted_prices = np.clip(predicted_prices, min_price, max_price)
 
         # 计算置信度 (基于 5 个因子)
         confidence = self._calculate_confidence(df, attention_weights)
@@ -1466,7 +1472,7 @@ class SequenceTower:
         log_sum = sum(w * np.log(max(scores[n], 0.2)) for n, w in zip(names, weights))
         confidence = np.exp(log_sum)
 
-        return float(np.clip(confidence, 0.35, 0.95))
+        return float(np.clip(confidence, 0.35, 0.80))
 
     def save(self, path: str):
         """
