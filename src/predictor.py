@@ -368,6 +368,37 @@ class StockPredictor:
         # 3. 加载新闻
         news_data = self.data_loader.load_news(symbol, days=30)
         news_list = news_data.get('news', []) if isinstance(news_data, dict) else news_data
+
+        # ==== 实时价融合 + 跳空检测 ====
+        _gap_warning = None  # 跳空标记：None/('up',pct)/('down',pct)
+        try:
+            import requests as _req
+            prefix = 'sh' if exchange == 'SH' else 'sz'
+            _url = f'https://hq.sinajs.cn/list={prefix}{code}'
+            _resp = _req.get(_url, timeout=3, headers={'Referer':'https://finance.sina.com.cn'})
+            if _resp.text and '=' in _resp.text:
+                _parts = _resp.text.split('"')[1].split(',')
+                if len(_parts) > 3:
+                    _prev_close = float(_parts[2])
+                    _realtime_price = float(_parts[3])
+                    _gap_pct = (_realtime_price - _prev_close) / _prev_close * 100
+                    
+                    _last_close = float(price_df['close'].iloc[-1])
+                    _hist_gap = abs(_realtime_price - _last_close) / _last_close * 100
+                    
+                    if _hist_gap > 2:
+                        print(f'[实时融合] 历史最新价={_last_close:.2f}, 实时价={_realtime_price:.2f}, '
+                              f'偏差={_hist_gap:.1f}%, 跳空={_gap_pct:+.1f}%, 融合到预测输入')
+                        # 替换最后一条close为实时价，让模型感知今天的跳空
+                        price_df.loc[price_df.index[-1], 'close'] = _realtime_price
+                        if _gap_pct > 0:
+                            _gap_warning = ('up', _gap_pct)
+                        else:
+                            _gap_warning = ('down', abs(_gap_pct))
+        except Exception as _e:
+            print(f'[实时融合] 获取实时价失败: {_e}')
+        
+        self._last_gap_warning = _gap_warning
         
         # 4. 检查数据是否足够
         if len(price_df) < 10:
@@ -382,8 +413,12 @@ class StockPredictor:
                 'reason': f'历史数据不足 ({len(price_df)} 条)，无法进行技术分析'
             }
         
-        # 3. 预测 (四塔融合，失败时降级到统计预测)
+        # 5. 预测 (四塔融合，失败时降级到统计预测)
         try:
+            # 如果是跳空行情，降低置信度
+            if _gap_warning:
+                print(f'[跳空预警] {_gap_warning[0].upper()} {_gap_warning[1]:.1f}%, 预测置信度将自动打折')
+            
             result = self.fusion_model.predict(
                 sequence_tower=self.sequence_tower,
                 factor_tower=self.factor_tower,
@@ -399,6 +434,26 @@ class StockPredictor:
                 result = self._statistical_predict(price_df, symbol, news_list)
             else:
                 raise
+        
+        # 6. 跳空置信度打折
+        if _gap_warning:
+            _gap_pct = _gap_warning[1]
+            _gap_dir = _gap_warning[0]
+            # 跳空越大折扣越多：10%跳空 → 置信度打7折，20%跳空打5折
+            _gap_discount = max(0.3, 1.0 - _gap_pct / 30)
+            _orig_conf = result.confidence
+            result.confidence *= _gap_discount
+            print(f'[跳空折扣] 原置信度={_orig_conf:.1%}, 折扣={_gap_discount:.2f}x, '
+                  f'调整后={result.confidence:.1%}')
+            
+            # 如果预测方向和跳空方向一致（跳空涨+模型看涨），维持不变
+            # 如果预测方向和跳空方向相反（跳空涨+模型看跌），信号改HOLD
+            _pred_up = result.signal == 'BUY'
+            _real_up = _gap_dir == 'up'
+            if _pred_up != _real_up and _gap_pct > 5:
+                print(f'[信号修正] 模型{result.signal}与跳空{_gap_dir.upper()}方向相反, '
+                      f'信号改为HOLD (跳空>5%, 模型不可信)')
+                result.signal = 'HOLD'
         
         return result
     
