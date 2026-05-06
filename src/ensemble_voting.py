@@ -9,7 +9,7 @@ class EnsembleVoting:
     """3 模型投票集成"""
     
     def __init__(self):
-        self.min_agreement = 2  # 至少 2/3 模型一致
+        self.min_agreement = 1  # 至少 1 个模型支持 (V8.1 放宽)
     
     def predict(self, signals: List[str], confidences: List[float]) -> Tuple[str, float]:
         """
