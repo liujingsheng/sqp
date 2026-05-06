@@ -73,8 +73,7 @@ class SequenceTower:
                  feature_size: int = 35):
         """
         Args:
-            feature_size: 特征维度。P0-1 升级后 data_pipeline 产出 ~35维。
-                         旧模型加载时会自动兼容旧维度。
+            feature_size: 特征维度。keep 35 for backward compat. 
         """
         self.sequence_length = sequence_length
         self.forecast_horizon = forecast_horizon
