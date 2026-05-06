@@ -481,6 +481,24 @@ class StockPredictor:
                 result.signal = enhanced_signal
                 result.confidence = enhanced_conf
                 result.enhancement_metadata = metadata
+            
+            # V6.0: 应用预测过滤层 (多塔投票 + 高阈值)
+            tower_votes = create_tower_votes(
+                sequence_signal=result.signal,
+                sequence_conf=result.confidence,
+                factor_signal=result.factor_signal,
+                factor_conf=0.5,
+                transformer_signal=result.transformer_signal,
+                transformer_conf=0.5,
+                weights=self.fusion_model.weights
+            )
+            filtered_signal, filtered_conf = self.prediction_filter.filter(
+                tower_votes, result.signal, result.confidence
+            )
+            if filtered_signal != result.signal or abs(filtered_conf - result.confidence) > 0.05:
+                print(f'[V6.0 过滤] {result.signal}→{filtered_signal} 置信度：{result.confidence:.2f}→{filtered_conf:.2f}')
+            result.signal = filtered_signal
+            result.confidence = filtered_conf
                     
         except (ValueError, RuntimeError) as e:
             error_msg = str(e)
