@@ -1,27 +1,38 @@
 """
-Phase 1: FastAPI 主服务器
+Phase 1: FastAPI 主服务器 v5.1
+修复：CORS 限制、速率限制、数据库连接管理、日志统一
 """
 import sys
 from pathlib import Path
+import os
 
-# 添加项目根目录到路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import numpy as np
-
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Optional, List
 from datetime import datetime
 import json
 import requests
+import time
+from contextlib import contextmanager
+import logging
 
 from api.database import get_db, init_db
 from src.predictor import StockPredictor
 
+# ====== 配置中心 ======
+class Config:
+    ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:18099,http://127.0.0.1:18099,http://192.168.3.53:18099").split(",")
+    RATE_LIMIT_PER_MIN = int(os.getenv("RATE_LIMIT_PER_MIN", "60"))
+    DB_WAL_CHECKPOINT = int(os.getenv("DB_WAL_CHECKPOINT", "1000"))
+    LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+
+CONFIG = Config()
 
 class NpEncoder(json.JSONEncoder):
     def default(self, obj):
@@ -31,15 +42,45 @@ class NpEncoder(json.JSONEncoder):
         return super().default(obj)
 
 # ====== 初始化 ======
-app = FastAPI(title="股票量化预测 API", version="2.0.0", docs_url="/docs")
+app = FastAPI(title="股票量化预测 API", version="5.1.0", docs_url="/docs")
 
+# CORS - 生产环境限制域名
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CONFIG.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ====== 速率限制中间件 ======
+rate_limit_store = {}
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    client_ip = request.client.host
+    current_time = time.time()
+    key = f"rate_limit:{client_ip}"
+    
+    if key not in rate_limit_store:
+        rate_limit_store[key] = {"count": 0, "reset_time": current_time + 60}
+    
+    store = rate_limit_store[key]
+    if current_time > store["reset_time"]:
+        store["count"] = 0
+        store["reset_time"] = current_time + 60
+    
+    if store["count"] >= CONFIG.RATE_LIMIT_PER_MIN:
+        return JSONResponse(
+            status_code=429,
+            content={"error": "请求过于频繁", "retry_after": int(store["reset_time"] - current_time)}
+        )
+    
+    store["count"] += 1
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(CONFIG.RATE_LIMIT_PER_MIN)
+    response.headers["X-RateLimit-Remaining"] = str(max(0, CONFIG.RATE_LIMIT_PER_MIN - store["count"]))
+    return response
 
 # 静态文件 - Web面板
 web_dir = Path(__file__).parent.parent / 'web'
@@ -73,12 +114,31 @@ class TradeRequest(BaseModel):
     quantity: int = Field(..., gt=0)
     price: Optional[float] = None
 
+# ====== 日志配置 ======
+logging.basicConfig(
+    level=getattr(logging, CONFIG.LOG_LEVEL),
+    format='%(asctime)s | %(levelname)-8s | %(name)s | %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
+_logger = logging.getLogger("stock-quant-api")
+
+# ====== 数据库连接管理 ======
+@contextmanager
+def get_db_context():
+    """数据库连接上下文管理器 - 确保异常时也关闭连接"""
+    conn = None
+    try:
+        conn = get_db()
+        conn.execute(f"PRAGMA wal_autocheckpoint={CONFIG.DB_WAL_CHECKPOINT}")
+        yield conn
+    finally:
+        if conn:
+            conn.close()
+
 # ====== 启动事件 ======
-# Cache storage
 _cache = {'rotation': None, 'north': None, 'rotation_ts': 0, 'north_ts': 0}
 
 def _refresh_cache():
-    import time
     now = time.time()
     from src.industry_rotation import IndustryRotationDetector
     from src.north_bound_flow import NorthBoundFlow
@@ -87,22 +147,24 @@ def _refresh_cache():
         try:
             _cache['rotation'] = IndustryRotationDetector().detect_rotation()
             _cache['rotation_ts'] = now
-        except:
-            pass
+        except Exception as e:
+            _logger.warning(f"行业轮动缓存刷新失败：{e}")
     
     if now - _cache['north_ts'] > 120:
         try:
             _cache['north'] = NorthBoundFlow().get_north_flow()
             _cache['north_ts'] = now
-        except:
-            pass
+        except Exception as e:
+            _logger.warning(f"北向资金缓存刷新失败：{e}")
 
 @app.on_event("startup")
 async def startup():
     init_db()
-    print("🚀 API 服务启动成功")
+    print("🚀 API 服务启动成功 v5.1")
     _refresh_cache()
     print("✅ 缓存初始化完成")
+    print(f"📊 速率限制：{CONFIG.RATE_LIMIT_PER_MIN} 请求/分钟")
+    print(f"🔒 CORS 域名：{len(CONFIG.ALLOWED_ORIGINS)} 个")
 
 # ====== 首页 ======
 from fastapi.responses import JSONResponse
@@ -195,16 +257,15 @@ async def root():
 @app.get("/api/stocks")
 async def list_stocks(sector: str = None, active: bool = True, limit: int = 200):
     """获取股票列表"""
-    conn = get_db()
-    query = "SELECT * FROM stocks WHERE is_active = ?"
-    params = [1 if active else 0]
-    if sector:
-        query += " AND sector = ?"
-        params.append(sector)
-    query += f" ORDER BY name LIMIT {limit}"
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
-    return {"total": len(rows), "stocks": [dict(r) for r in rows]}
+    with get_db_context() as conn:
+        query = "SELECT * FROM stocks WHERE is_active = ?"
+        params = [1 if active else 0]
+        if sector:
+            query += " AND sector = ?"
+            params.append(sector)
+        query += f" ORDER BY name LIMIT {limit}"
+        rows = conn.execute(query, params).fetchall()
+        return {"total": len(rows), "stocks": [dict(r) for r in rows]}
 
 # ====== 预测接口 ======
 @app.get("/api/predict/{symbol}")

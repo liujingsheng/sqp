@@ -630,9 +630,16 @@ function clearLog() {
   loadStocks(); loadHome(); loadPortfolio(); setTimeout(loadLogFromStorage, 1000);
   // 训练状态检查
   checkTrainingStatus();
-  setInterval(checkTrainingStatus, 15000);
+  window._trainingStatusTimer = setInterval(checkTrainingStatus, 15000);
   // 启动时从后端同步持仓
   syncPortfolioFromDB();
+  
+  // 页面卸载时清理定时器 - 修复内存泄漏
+  window.addEventListener('beforeunload', function() {
+    if (window._trainingStatusTimer) clearInterval(window._trainingStatusTimer);
+    if (window._progressTimer) clearInterval(window._progressTimer);
+    if (window._checkInterval) clearInterval(window._checkInterval);
+  });
 })();
 
 function syncPortfolioFromDB() {
@@ -1456,10 +1463,11 @@ function predictSortPool() {
   
   for (var k = 0; k < 1; k++) processNext(k);  // 逐个运行更稳定
   
-  var checkInterval = setInterval(function() {
+  window._checkInterval = setInterval(function() {
     // 基于已发送数判断，防止多轮
     if (sent >= total && done >= total) {
-      clearInterval(checkInterval);
+      clearInterval(window._checkInterval);
+      window._checkInterval = null;
       poolSorting = false;
       stopped = true;
       poolSortResults = results;
@@ -1478,7 +1486,10 @@ function predictSortPool() {
   
   setTimeout(function() {
     if (sent >= total && done >= total) return;
-    clearInterval(checkInterval);
+    if (window._checkInterval) {
+      clearInterval(window._checkInterval);
+      window._checkInterval = null;
+    }
     poolSorting = false;
     stopped = true;
     renderSortedPool(results, poolSortKey);
@@ -1786,8 +1797,8 @@ function batchTrainAll() {
 }
 
 function startProgressPoll() {
-  if (progressTimer) clearInterval(progressTimer);
-  progressTimer = setInterval(function(){
+  if (window._progressTimer) clearInterval(window._progressTimer);
+  window._progressTimer = setInterval(function(){
     fetch(API + '/api/training/progress')
       .then(function(r){return r.json();})
       .then(function(status){
@@ -1810,8 +1821,10 @@ function startProgressPoll() {
           }
         } else {
           div.innerHTML = '<div style="color:#22c55e">✅ 训练完成</div>';
-          clearInterval(progressTimer);
-          progressTimer = null;
+          if (window._progressTimer) {
+            clearInterval(window._progressTimer);
+            window._progressTimer = null;
+          }
           document.getElementById('batch-train-btn').textContent = '全部训练';
           document.getElementById('batch-train-btn').disabled = false;
           // 训练完成：全部加入候选池
