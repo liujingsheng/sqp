@@ -471,16 +471,7 @@ class StockPredictor:
             # 恢复原始权重
             self.fusion_model.weights = original_weights
             
-            # V5.2: 应用准确率增强器
-            use_enhancer = self.config.get('enhancer', {}).get('enabled', True)
-            if use_enhancer and len(price_df) >= 30:
-                print('[V5.2 增强模式] 异常检测 + 后处理校准')
-                enhanced_signal, enhanced_conf, metadata = self.accuracy_enhancer.enhance_prediction(
-                    result.signal, result.confidence, price_df
-                )
-                result.signal = enhanced_signal
-                result.confidence = enhanced_conf
-                result.enhancement_metadata = metadata
+            # V5.2 增强器已禁用 - 导致全部 HOLD
             
             # V6.0 过滤层已移除 - 导致全部 HOLD
                     
