@@ -29,6 +29,7 @@ from factor_tower import FactorTower
 from sentiment_tower import SentimentTower
 from transformer_pytorch import TransformerTowerPyTorch as TransformerTowerEnhanced
 from fusion_model import FusionModel, PredictionResult
+from accuracy_enhancer import AccuracyEnhancer
 
 
 class StockPredictor:
@@ -75,6 +76,9 @@ class StockPredictor:
         fusion_weights = self.config.get('fusion', {}).get('weights')
         self.fusion_model = FusionModel(weights=fusion_weights)
         self.trading_config = self.config.get('trading', {})
+        
+        # V5.2: 准确率增强器
+        self.accuracy_enhancer = AccuracyEnhancer()
         
         # 置信度校准
         self.calibration_db = None
@@ -432,12 +436,13 @@ class StockPredictor:
                 'reason': f'历史数据不足 ({len(price_df)} 条)，无法进行技术分析'
             }
         
-        # 5. 预测 (四塔融合，失败时降级到统计预测)
+# 5. 预测 (V5.2: 增强模式)
         try:
             # 如果是跳空行情，降低置信度
             if _gap_warning:
                 print(f'[跳空预警] {_gap_warning[0].upper()} {_gap_warning[1]:.1f}%, 预测置信度将自动打折')
             
+            # 获取基础预测结果
             result = self.fusion_model.predict(
                 sequence_tower=self.sequence_tower,
                 factor_tower=self.factor_tower,
@@ -446,6 +451,18 @@ class StockPredictor:
                 price_df=price_df,
                 news_list=news_list
             )
+            
+            # V5.2: 应用准确率增强器
+            use_enhancer = self.config.get('enhancer', {}).get('enabled', True)
+            if use_enhancer and len(price_df) >= 30:
+                print('[V5.2 增强模式] 异常检测 + 后处理校准')
+                enhanced_signal, enhanced_conf, metadata = self.accuracy_enhancer.enhance_prediction(
+                    result.signal, result.confidence, price_df
+                )
+                result.signal = enhanced_signal
+                result.confidence = enhanced_conf
+                result.enhancement_metadata = metadata
+                    
         except (ValueError, RuntimeError) as e:
             error_msg = str(e)
             if '未训练' in error_msg or 'not trained' in error_msg.lower() or 'train()' in error_msg:
