@@ -1,24 +1,35 @@
 """
-因子塔 - 多因子模型 (50+ 因子增强版)
+因子塔 - 多因子模型 (V5.3 增强版)
 估值/动量/质量/情绪/资金流/波动率/高级技术/市场结构因子
+集成 FeatureEnhancer 技术指标
 """
 
 import numpy as np
 import pandas as pd
 from typing import Dict, List
+import sys
+from pathlib import Path
+
+# V5.3: 导入特征增强器
+sys.path.insert(0, str(Path(__file__).parent))
+try:
+    from feature_enhancer import FeatureEnhancer
+    FEATURE_ENHANCER = FeatureEnhancer()
+except:
+    FEATURE_ENHANCER = None
 
 
 class FactorTower:
-    """多因子预测塔 - 50+ 因子"""
+    """多因子预测塔 - V5.3 增强版"""
     
     def __init__(self):
         self.factor_weights = {
-            'value': 0.20,
-            'momentum': 0.25,
-            'quality': 0.20,
+            'value': 0.18,
+            'momentum': 0.22,
+            'quality': 0.18,
             'sentiment': 0.15,
-            'technical': 0.12,
-            'money_flow': 0.08
+            'technical': 0.17,  # V5.3: 提升技术指标权重
+            'money_flow': 0.10
         }
         self.factor_scores = {}
     
@@ -124,6 +135,46 @@ class FactorTower:
         volume = df['volume']
         
         factors = {}
+        
+        # V5.3: 使用 FeatureEnhancer 添加技术指标
+        if FEATURE_ENHANCER is not None:
+            try:
+                enhanced_df = FEATURE_ENHANCER.add_all_features(df.copy())
+                
+                # MACD 信号
+                if 'macd_bullish' in enhanced_df.columns:
+                    factors['macd_signal'] = 0.6 if enhanced_df['macd_bullish'].iloc[-1] else 0.4
+                    factors['macd_bar'] = enhanced_df['macd_bar'].iloc[-1] if 'macd_bar' in enhanced_df.columns else 0
+                
+                # RSI 信号
+                if 'rsi' in enhanced_df.columns:
+                    rsi = enhanced_df['rsi'].iloc[-1]
+                    factors['rsi'] = rsi
+                    if rsi < 30:
+                        factors['rsi_signal'] = 0.7  # 超卖
+                    elif rsi > 70:
+                        factors['rsi_signal'] = 0.3  # 超买
+                    else:
+                        factors['rsi_signal'] = 0.5
+                
+                # 布林带位置
+                if 'bb_position' in enhanced_df.columns:
+                    bb_pos = enhanced_df['bb_position'].iloc[-1]
+                    factors['bb_position'] = bb_pos
+                    factors['bb_signal'] = 0.3 if bb_pos < 0.2 else (0.7 if bb_pos > 0.8 else 0.5)
+                
+                # 均线排列
+                if 'ma_bullish' in enhanced_df.columns:
+                    factors['ma_signal'] = 0.7 if enhanced_df['ma_bullish'].iloc[-1] else (
+                        0.3 if enhanced_df.get('ma_bearish', [False]).iloc[-1] else 0.5
+                    )
+                
+                # 成交量信号
+                if 'volume_surge' in enhanced_df.columns:
+                    factors['volume_signal'] = 0.6 if enhanced_df['volume_surge'].iloc[-1] else 0.5
+                
+            except Exception as e:
+                print(f"[FactorTower] FeatureEnhancer 失败：{e}, 降级到基础指标")
         
         # 1. KDJ (随机指标)
         if len(df) >= 9:

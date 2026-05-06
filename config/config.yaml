@@ -1,4 +1,5 @@
-# 股票量化预测系统 V5.2 配置
+# 股票量化预测系统 V5.3 配置
+# V5.3: 特征工程增强 + 技术指标集成
 
 data:
   source: akshare
@@ -31,6 +32,18 @@ enhancer:
   dynamic_threshold: true
   base_threshold: 0.55
   zscore_threshold: 2.5
+
+# V5.3 特征工程增强
+features:
+  enabled: true
+  add_technical_indicators: true
+  add_volume_price: true
+  add_momentum: true
+  add_volatility: true
+  macd_weight: 0.15
+  rsi_weight: 0.12
+  bb_weight: 0.10
+  ma_weight: 0.15
 
 trading:
   threshold: 0.02
