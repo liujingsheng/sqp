@@ -66,10 +66,10 @@ if TORCH_AVAILABLE:
 
 
 class SequenceTower:
-    """时序预测塔 - LSTM+Attention (torch 可选)"""
+    """时序预测塔 - LSTM+Attention (torch 可选) V7.0 增强版"""
 
     def __init__(self, sequence_length: int = 60, forecast_horizon: int = 5,
-                 hidden_size: int = 64, num_layers: int = 2, dropout: float = 0.3,
+                 hidden_size: int = 128, num_layers: int = 3, dropout: float = 0.3,
                  feature_size: int = 35):
         """
         Args:
@@ -845,7 +845,7 @@ class SequenceTower:
             y.append(prices[i + self.sequence_length:i + self.sequence_length + self.forecast_horizon])
         return np.array(X), np.array(y)
 
-    def train(self, df: pd.DataFrame, epochs: int = 100, batch_size: int = 32, learning_rate: float = 0.001):
+    def train(self, df: pd.DataFrame, epochs: int = 200, batch_size: int = 32, learning_rate: float = 0.0005):
         """
         训练 LSTM+Attention 模型 (torch 可选)
 
