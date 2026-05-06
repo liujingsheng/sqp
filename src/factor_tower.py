@@ -681,7 +681,7 @@ class FactorTower:
         total_score = base_score + new_factor_score
         
         # 转换为信号 (-1 到 1)
-        signal = (total_score - 0.5) * 2
+        signal = (total_score - 0.45) * 2.5
         
         # === 置信度计算 (50+ 因子增强版) ===
         all_scores = [

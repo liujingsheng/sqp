@@ -472,14 +472,18 @@ class StockPredictor:
             # 恢复原始权重
             self.fusion_model.weights = original_weights
             
-            # V8.0 集成投票 - 3 模型一致性检查
+            # V8.3 集成投票 - 宏观市场择时
+            macro_market = self._get_macro_market()
+            market_state = f"{market_regime}|macro={macro_market}"
             final_signal, final_conf = ensemble_predict(
                 (result.signal, result.confidence),
                 (result.factor_signal, 0.5),
-                (result.transformer_signal, 0.5)
+                (result.transformer_signal, 0.5),
+                market_state=macro_market  # V8.3: 用宏观市场
             )
+            label = 'V8.1 集成'
             if final_signal != result.signal or abs(final_conf - result.confidence) > 0.05:
-                print(f'[V8.0 集成] {result.signal}→{final_signal} 置信度：{result.confidence:.2f}→{final_conf:.2f}')
+                print(f'[{label}] {result.signal}→{final_signal} 置信度：{result.confidence:.2f}→{final_conf:.2f} ({market_state})')
             result.signal = final_signal
             result.confidence = final_conf
                     
@@ -497,9 +501,70 @@ class StockPredictor:
         if abs(result.confidence - _raw_conf) > 0.05:
             print(f'[置信度校准] {_raw_conf:.2%} → {result.confidence:.2%}')
         
-        # 7. 跳空折扣已移除 (V7.3) - 削弱信号
+        # 7. V8.4 动量过滤器 - 补涨检测
+        if hasattr(result, 'signal') and price_df is not None and len(price_df) >= 20:
+            close = price_df['close']
+            ret5 = (close.iloc[-1] - close.iloc[-5]) / close.iloc[-5] if len(close) >= 5 else 0
+            ret10 = (close.iloc[-1] - close.iloc[-10]) / close.iloc[-10] if len(close) >= 10 else 0
+            ret20 = (close.iloc[-1] - close.iloc[-20]) / close.iloc[-20]
+            
+            original = result.signal
+            # 规则1：预测SELL但已经跌很多 → 超卖反弹
+            if result.signal == 'SELL' and ret20 < -0.15:
+                result.signal = 'BUY'
+                result.confidence = 0.55
+                print(f'[V8.5 动量] {original}→BUY (超卖反弹 ret20={ret20:.1%})')
+            # 规则2：预测SELL但强势上涨 → 转BUY
+            elif result.signal == 'SELL' and ret10 > 0.07:
+                result.signal = 'BUY'
+                result.confidence = min(result.confidence * 0.8, 0.60)
+                print(f'[V8.5 动量] {original}→BUY (强势 ret10={ret10:.1%})')
+            # 规则3：预测SELL但小幅上涨 → HOLD
+            elif result.signal == 'SELL' and ret10 > 0.02:
+                result.signal = 'HOLD'
+                result.confidence = 0.50
+                print(f'[V8.5 动量] {original}→HOLD (微涨 ret10={ret10:.1%})')
+            # 规则4：预测BUY但跌很猛 → HOLD（接飞刀）
+            elif result.signal == 'BUY' and ret10 < -0.10:
+                result.signal = 'HOLD'
+                result.confidence *= 0.7
+                print(f'[V8.5 动量] {original}→HOLD (弱势 ret10={ret10:.1%})')
         
         return result
+    
+    # V8.3 大盘择时缓存
+    _macro_market = None
+    _macro_check_time = 0
+    
+    def _get_macro_market(self) -> str:
+        """V8.3 宏观市场择时 - 检测整体市场方向"""
+        import time as _time
+        now = _time.time()
+        if self._macro_market and now - self._macro_check_time < 300:
+            return self._macro_market
+        try:
+            from data_loader import DataLoader
+            loader = DataLoader()
+            macro_stocks = ['SH000001', 'SH600519', 'SZ300750', 'SH600036', 'SZ000858']
+            up_count = 0
+            total = 0
+            for sym in macro_stocks:
+                try:
+                    df = loader.load_price_data(sym, days=60)
+                    if len(df) >= 30:
+                        chg = (df['close'].iloc[-1] - df['close'].iloc[-20]) / df['close'].iloc[-20]
+                        if chg > 0.02: up_count += 1
+                        total += 1
+                except: pass
+            if total >= 3:
+                ratio = up_count / total
+                if ratio > 0.5: self._macro_market = 'bull'
+                elif ratio < 0.3: self._macro_market = 'bear'
+                else: self._macro_market = 'sideways'
+                self._macro_check_time = now
+                return self._macro_market
+        except: pass
+        return 'sideways'
     
     def _detect_market_regime(self, price_df) -> str:
         """检测市场状态"""
