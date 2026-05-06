@@ -48,10 +48,10 @@ class EnsembleVoting:
 
 
 def float_to_signal(val: float) -> str:
-    """将 float 转换为信号"""
-    if val > 0.6:
+    """将 float 转换为信号 - V8.3 平衡版"""
+    if val > 0.5:
         return 'BUY'
-    elif val < 0.4:
+    elif val < -0.5:
         return 'SELL'
     else:
         return 'HOLD'
