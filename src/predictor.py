@@ -30,6 +30,7 @@ from sentiment_tower import SentimentTower
 from transformer_pytorch import TransformerTowerPyTorch as TransformerTowerEnhanced
 from fusion_model import FusionModel, PredictionResult
 from accuracy_enhancer import AccuracyEnhancer
+from ensemble_voting import ensemble_predict  # V8.0 集成投票
 # V6.0 过滤层已移除 - 导致全部 HOLD
 from model_optimizer import ModelOptimizer, get_optimized_weights
 
@@ -471,9 +472,16 @@ class StockPredictor:
             # 恢复原始权重
             self.fusion_model.weights = original_weights
             
-            # V5.2 增强器已禁用 - 导致全部 HOLD
-            
-            # V6.0 过滤层已移除 - 导致全部 HOLD
+            # V8.0 集成投票 - 3 模型一致性检查
+            final_signal, final_conf = ensemble_predict(
+                (result.signal, result.confidence),
+                (result.factor_signal, 0.5),
+                (result.transformer_signal, 0.5)
+            )
+            if final_signal != result.signal or abs(final_conf - result.confidence) > 0.05:
+                print(f'[V8.0 集成] {result.signal}→{final_signal} 置信度：{result.confidence:.2f}→{final_conf:.2f}')
+            result.signal = final_signal
+            result.confidence = final_conf
                     
         except (ValueError, RuntimeError) as e:
             error_msg = str(e)
