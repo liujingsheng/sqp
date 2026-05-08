@@ -14,11 +14,11 @@ now = datetime.now().strftime('%Y-%m-%d %H:%M')
 with open('stock_pool.json') as f:
     pool = json.load(f).get('watchlist', [])
 
-print(f"📈 收盘报告 (15:30)
+print("📈 收盘报告 (15:30)")
 print("=" * 40)
 
 results = []
-for stock in pool[:10]:
+for stock in pool:
     symbol = stock['symbol']
     name = stock['name']
     try:
