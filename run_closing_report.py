@@ -29,7 +29,7 @@ except:
     morning_map = {}
 
 results = []
-for stock in pool[:15]:
+for stock in pool:
     symbol = stock['symbol']
     name = stock['name']
     try:
