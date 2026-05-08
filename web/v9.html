@@ -340,6 +340,11 @@ body{font-family:var(--font-ui);background:var(--bg);color:var(--text);padding-b
       <button class="btn btn-sm btn-outline" onclick="loadTrainingList()" style="padding:6px 12px;width:auto;min-height:36px">🔄 刷新</button>
       <button class="btn btn-sm" onclick="batchTrainAll()" id="batch-train-btn" style="padding:6px 12px;width:auto;min-height:36px">全部训练</button>
       <button class="btn btn-sm" onclick="addAllDoneToPool()" style="padding:6px 12px;width:auto;min-height:36px;background:var(--bg-elevated);color:var(--accent)">全部加入候选池</button>
+      <span id="batch-actions" style="display:none;gap:6px;align-items:center">
+        <span style="font-size:12px;color:var(--text-muted)">已选 <span id="batch-count">0</span> 只</span>
+        <button class="btn btn-sm" onclick="batchTrainSelected()" style="padding:6px 12px;width:auto;min-height:36px;background:var(--accent);color:white">批量训练</button>
+        <button class="btn btn-sm" onclick="batchDeleteTraining()" style="padding:6px 12px;width:auto;min-height:36px;background:#ef4444;color:white">批量删除</button>
+      </span>
     </div>
     <div id="train-progress" style="display:none;margin-bottom:12px;padding:10px;background:#f0f4ff;border-radius:8px;font-size:13px"></div>
     <div id="train-list"></div>
@@ -1643,11 +1648,16 @@ function loadTrainingList() {
         return;
       }
       var html = '';
+      html += '<div style="display:flex;align-items:center;padding:6px 0;margin-bottom:4px;border-bottom:1px solid var(--border);font-size:12px;color:var(--text-muted)">';
+      html += '<label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="select-all-train" onchange="toggleAllTrainCB()" style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"> 全选</label>';
+      html += '<span style="margin-left:auto;opacity:0.5">' + stocks.length + ' 只</span>';
+      html += '</div>';
       for (var i = 0; i < stocks.length; i++) {
         var s = stocks[i];
         var statusText = s.status === 'training' ? '训练中...' : (s.status === 'done' ? '训练完成' : '待训练');
         var statusColor = s.status === 'training' ? '#d97706' : (s.status === 'done' ? '#22c55e' : '#6b7280');
         html += '<div class="pool-row" data-code="' + s.code + '">';
+        html += '<input type="checkbox" class="train-cb" data-code="' + s.code + '" onchange="updateBatchBtn()" style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;flex-shrink:0;margin-right:8px">';
         html += '  <div class="pool-left">';
         html += '    <div class="pool-name">' + s.name + '</div>';
         html += '    <div class="pool-meta">' + s.code + '<span class="pool-sec" style="color:' + statusColor + '">' + statusText + '</span></div>';
@@ -1664,6 +1674,8 @@ function loadTrainingList() {
         html += '</div>';
       }
       div.innerHTML = html;
+      var bar = document.getElementById('batch-actions');
+      if (bar) bar.style.display = 'none';
     })
     .catch(function(){
       div.innerHTML = '<div class="empty">加载失败</div>';
@@ -2667,6 +2679,60 @@ function updateStats(){
 document.addEventListener('click',function(e){
   if(!e.target.closest('.search-box')){document.getElementById('search-suggest').style.display='none';}
 });
+
+// 全选/批量操作辅助
+function toggleAllTrainCB() {
+  var checked = document.getElementById('select-all-train').checked;
+  var cbs = document.querySelectorAll('.train-cb');
+  for (var i = 0; i < cbs.length; i++) cbs[i].checked = checked;
+  updateBatchBtn();
+}
+function updateBatchBtn() {
+  var cbs = document.querySelectorAll('.train-cb:checked');
+  var bar = document.getElementById('batch-actions');
+  var count = document.getElementById('batch-count');
+  if (count) count.textContent = cbs.length;
+  if (bar) bar.style.display = cbs.length > 0 ? 'inline-flex' : 'none';
+}
+function batchDeleteTraining() {
+  var cbs = document.querySelectorAll('.train-cb:checked');
+  if (cbs.length === 0) return;
+  if (!confirm('删除选中的 ' + cbs.length + ' 只股票？')) return;
+  var codes = [];
+  for (var i = 0; i < cbs.length; i++) codes.push(cbs[i].getAttribute('data-code'));
+  fetch(API + '/api/stocks/batch-remove', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({codes: codes})
+  })
+  .then(function(r){return r.json();})
+  .then(function(d){ showToast(d.success ? '✅ 已删除' : '❌ 失败'); if(d.success) loadTrainingList(); })
+  .catch(function(){ showToast('❌ 请求失败'); });
+}
+function batchTrainSelected() {
+  var cbs = document.querySelectorAll('.train-cb:checked');
+  if (cbs.length === 0) return;
+  if (!confirm('开始训练选中的 ' + cbs.length + ' 只股票？')) return;
+  var codes = [];
+  for (var i = 0; i < cbs.length; i++) codes.push(cbs[i].getAttribute('data-code'));
+  showToast('⏳ 开始训练 ' + codes.length + ' 只...');
+  // 逐个训练
+  var idx = 0;
+  function trainNext() {
+    if (idx >= codes.length) { showToast('✅ 全部训练完成'); loadTrainingList(); return; }
+    fetch(API + '/api/training/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({code: codes[idx]})
+    })
+    .then(function(r){return r.json();})
+    .then(function(d){
+      if (!d.success) showToast('❌ ' + codes[idx] + ' 训练失败: ' + d.message);
+      idx++;
+      setTimeout(trainNext, 500);
+    })
+    .catch(function(){ idx++; setTimeout(trainNext, 500); });
+  }
+  trainNext();
+}
 </script>
 </body>
 </html>

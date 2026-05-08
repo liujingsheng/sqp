@@ -5,6 +5,7 @@ Phase 1: FastAPI 主服务器 v5.1
 import sys
 from pathlib import Path
 import os
+import asyncio
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -61,7 +62,12 @@ async def rate_limit_middleware(request: Request, call_next):
     client_ip = request.client.host
     current_time = time.time()
     key = f"rate_limit:{client_ip}"
-    
+
+    # Periodic cleanup: remove entries expired > 60s ago to prevent memory leak
+    expired = [k for k, v in rate_limit_store.items() if current_time > v["reset_time"] + 60]
+    for k in expired:
+        del rate_limit_store[k]
+
     if key not in rate_limit_store:
         rate_limit_store[key] = {"count": 0, "reset_time": current_time + 60}
     
@@ -167,12 +173,6 @@ async def startup():
     print(f"🔒 CORS 域名：{len(CONFIG.ALLOWED_ORIGINS)} 个")
 
 # ====== 首页 ======
-from fastapi.responses import JSONResponse
-import logging
-# 日志由 launcher.py 统一管理，这里仅保留 logger 引用
-_logger = logging.getLogger("webapp")
-
-from pydantic import BaseModel
 
 class LogEntry(BaseModel):
     msg: str
@@ -256,16 +256,22 @@ async def root():
 # ====== 股票接口 ======
 @app.get("/api/stocks")
 async def list_stocks(sector: str = None, active: bool = True, limit: int = 200):
-    """获取股票列表"""
-    with get_db_context() as conn:
-        query = "SELECT * FROM stocks WHERE is_active = ?"
-        params = [1 if active else 0]
-        if sector:
-            query += " AND sector = ?"
-            params.append(sector)
-        query += f" ORDER BY name LIMIT {limit}"
-        rows = conn.execute(query, params).fetchall()
-        return {"total": len(rows), "stocks": [dict(r) for r in rows]}
+    try:
+        pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+        with open(pool_path) as f:
+            pool = json.load(f)
+        all_stocks = pool.get('watchlist', [])
+    except:
+        all_stocks = []
+    
+    if sector:
+        all_stocks = [s for s in all_stocks if s.get('sector') == sector]
+    
+    result = []
+    for s in all_stocks[:limit]:
+        s['code'] = s.get('symbol', '')
+        result.append(s)
+    return {"total": len(all_stocks), "stocks": result}
 
 # ====== 预测接口 ======
 @app.get("/api/predict/{symbol}")
@@ -306,7 +312,9 @@ async def _do_predict(symbol: str, save: bool = True):
         # Validate symbol
         if not symbol or not any(c.isdigit() for c in symbol):
             return {"symbol": symbol, "name": _lookup_stock_name(symbol), "signal": "HOLD", "confidence": 0, "current_price": 0, "predictions_5d": [], "factor_value": 0, "factor_momentum": 0, "factor_quality": 0, "factor_sentiment": 0, "transformer_conf": 0, "error": "无效的股票代码"}
-        result = predictor.predict(symbol, days=120)
+        # Offload sync predict() to a thread pool to avoid blocking the event loop
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(None, predictor.predict, symbol, 120)
 
         signal = result.signal if hasattr(result, 'signal') else result.get('signal', 'HOLD')
         confidence = result.confidence if hasattr(result, 'confidence') else result.get('confidence', 0)
@@ -347,30 +355,29 @@ async def _do_predict(symbol: str, save: bool = True):
 
         # 保存到数据库
         if save:
-            conn = get_db()
-            # Normalize stock code: 600519.SH -> SH600519
-            db_code = symbol
-            for ext in ['.SH', '.SZ', '.HK']:
-                if db_code.endswith(ext) and db_code[:-3].isdigit():
-                    db_code = ext[1:] + db_code[:-3]
-                    break
-            
-            # Also try to insert/ignore the stock if not exists
-            conn.execute("INSERT OR IGNORE INTO stocks (code, name) VALUES (?, ?)", (db_code, symbol))
-            
-            conn.execute("""
-                INSERT INTO predictions 
-                (stock_code, signal, confidence, current_price, predicted_5d_price, predicted_return_5d,
-                 transformer_conf, factor_value, factor_momentum, factor_quality, factor_sentiment)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                db_code, signal, confidence, price,
-                pred_5d[-1]['price'] if pred_5d else 0,
-                pred_5d[-1]['return'] if pred_5d else 0,
-                transformer_conf, value, momentum, quality, sentiment,
-            ))
-            conn.commit()
-            conn.close()
+            with get_db_context() as conn:
+                # Normalize stock code: 600519.SH -> SH600519
+                db_code = symbol
+                for ext in ['.SH', '.SZ', '.HK']:
+                    if db_code.endswith(ext) and db_code[:-3].isdigit():
+                        db_code = ext[1:] + db_code[:-3]
+                        break
+
+                # Also try to insert/ignore the stock if not exists
+                conn.execute("INSERT OR IGNORE INTO stocks (code, name) VALUES (?, ?)", (db_code, symbol))
+
+                conn.execute("""
+                    INSERT INTO predictions 
+                    (stock_code, signal, confidence, current_price, predicted_5d_price, predicted_return_5d,
+                     transformer_conf, factor_value, factor_momentum, factor_quality, factor_sentiment)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    db_code, signal, confidence, price,
+                    pred_5d[-1]['price'] if pred_5d else 0,
+                    pred_5d[-1]['return'] if pred_5d else 0,
+                    transformer_conf, value, momentum, quality, sentiment,
+                ))
+                conn.commit()
 
         # NumPy安全序列化
         return json.loads(json.dumps(resp, cls=NpEncoder))
@@ -382,15 +389,14 @@ async def _do_predict(symbol: str, save: bool = True):
 @app.get("/api/portfolio")
 async def get_portfolio():
     """获取持仓"""
-    conn = get_db()
-    rows = conn.execute("""
-        SELECT p.*, s.name, s.sector 
-        FROM positions p 
-        JOIN stocks s ON p.stock_code = s.code 
-        WHERE p.quantity > 0
-    """).fetchall()
-    account = conn.execute("SELECT * FROM account WHERE id=1").fetchone()
-    conn.close()
+    with get_db_context() as conn:
+        rows = conn.execute("""
+            SELECT p.*, s.name, s.sector 
+            FROM positions p 
+            JOIN stocks s ON p.stock_code = s.code 
+            WHERE p.quantity > 0
+        """).fetchall()
+        account = conn.execute("SELECT * FROM account WHERE id=1").fetchone()
 
     positions = [dict(r) for r in rows]
     total_value = sum(p['current_value'] for p in positions) if positions else 0
@@ -402,66 +408,121 @@ async def get_portfolio():
         "total_assets": round(total_value + (account['current_balance'] if account else 0), 2),
     }
 
+@app.post("/api/portfolio/update")
+async def portfolio_update(req: dict):
+    """同步前端持仓到数据库"""
+    symbol = req.get('symbol', '')
+    name = req.get('name', symbol)
+    quantity = int(req.get('quantity', 0))
+    avg_cost = float(req.get('avg_cost', 0))
+    current_price = float(req.get('current_price', 0))
+    if not symbol:
+        raise HTTPException(status_code=400, detail="缺少股票代码")
+    code = symbol
+    for ext in ['.SH', '.SZ', '.HK']:
+        if code.endswith(ext) and code[:-3].isdigit():
+            code = ext[1:] + code[:-3]
+            break
+    with get_db_context() as conn:
+        conn.execute("INSERT OR IGNORE INTO stocks (code, name) VALUES (?, ?)", (code, name))
+        existing = conn.execute("SELECT * FROM positions WHERE stock_code=?", (code,)).fetchone()
+        if existing:
+            conn.execute("""UPDATE positions SET quantity=?, avg_cost=?, current_value=?, updated_at=CURRENT_TIMESTAMP
+                         WHERE stock_code=?""", (quantity, avg_cost, current_price * quantity, code))
+        else:
+            conn.execute("""INSERT INTO positions (stock_code, quantity, avg_cost, current_value)
+                         VALUES (?, ?, ?, ?)""", (code, quantity, avg_cost, current_price * quantity))
+        conn.commit()
+    return {"success": True, "message": f"已同步 {symbol}"}
+
+@app.post("/api/portfolio/balance")
+async def portfolio_balance(req: dict):
+    """同步前端余额到数据库"""
+    balance = float(req.get('balance', 100000))
+    with get_db_context() as conn:
+        conn.execute("UPDATE account SET current_balance = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1", (balance,))
+        conn.commit()
+    return {"success": True, "balance": balance}
+
+@app.get("/api/portfolio/trades")
+async def portfolio_trades(limit: int = 50):
+    """获取交易记录"""
+    with get_db_context() as conn:
+        rows = conn.execute("SELECT * FROM trades ORDER BY traded_at DESC LIMIT ?", (limit,)).fetchall()
+    return {"trades": [dict(r) for r in rows]}
+
+@app.get("/api/stats")
+async def get_stats():
+    """获取统计概览"""
+    with get_db_context() as conn:
+        total_trades = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        total_predictions = conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+        positions = conn.execute("SELECT COUNT(*) FROM positions WHERE quantity > 0").fetchone()[0]
+        account = dict(conn.execute("SELECT * FROM account WHERE id=1").fetchone() or {})
+        pnl_rows = conn.execute("SELECT COALESCE(SUM(pnl),0) as total_pnl FROM positions").fetchone()
+    return {
+        "total_trades": total_trades,
+        "total_predictions": total_predictions,
+        "open_positions": positions,
+        "account_balance": account.get('current_balance', 0),
+        "total_pnl": float(pnl_rows[0]) if pnl_rows else 0,
+    }
+
 @app.post("/api/trade")
 async def execute_trade(req: TradeRequest):
     """执行交易"""
-    conn = get_db()
+    with get_db_context() as conn:
+        # 获取价格
+        stock = conn.execute("SELECT * FROM stocks WHERE code=?", (req.stock_code,)).fetchone()
+        if not stock:
+            raise HTTPException(status_code=404, detail="股票不存在")
 
-    # 获取价格
-    stock = conn.execute("SELECT * FROM stocks WHERE code=?", (req.stock_code,)).fetchone()
-    if not stock:
-        conn.close()
-        raise HTTPException(status_code=404, detail="股票不存在")
+        price = req.price
+        if not price:
+            try:
+                result = predictor.predict(req.stock_code, days=5)
+                price = result.current_price if hasattr(result, 'current_price') else 0
+            except:
+                price = 0
 
-    price = req.price
-    if not price:
-        try:
-            result = predictor.predict(req.stock_code, days=5)
-            price = result.current_price if hasattr(result, 'current_price') else 0
-        except:
-            price = 0
+        if price <= 0:
+            raise HTTPException(status_code=400, detail="无法获取价格")
 
-    if price <= 0:
-        conn.close()
-        raise HTTPException(status_code=400, detail="无法获取价格")
+        # A股规则：最小交易单位100股（1手）
+        if req.quantity % 100 != 0:
+            raise HTTPException(status_code=400, detail=f'A股最小交易单位为100股（1手），当前数量{req.quantity}不符合要求')
 
-    # A股规则：最小交易单位100股（1手）
-    if req.quantity % 100 != 0:
-        raise HTTPException(status_code=400, detail=f'A股最小交易单位为100股（1手），当前数量{req.quantity}不符合要求')
-    
-    total = price * req.quantity
-    fee = round(total * 0.0003, 2)  # 万三手续费
+        total = price * req.quantity
+        fee = round(total * 0.0003, 2)  # 万三手续费
 
-    conn.execute("""
-        INSERT INTO trades (stock_code, side, quantity, price, total, fee)
-        VALUES (?, ?, ?, ?, ?, ?)
-    """, (req.stock_code, req.side, req.quantity, price, total, fee))
+        conn.execute("""
+            INSERT INTO trades (stock_code, side, quantity, price, total, fee)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (req.stock_code, req.side, req.quantity, price, total, fee))
 
-    # 更新持仓
-    if req.side == 'buy':
-        existing = conn.execute("SELECT * FROM positions WHERE stock_code=?", (req.stock_code,)).fetchone()
-        if existing:
-            new_qty = existing['quantity'] + req.quantity
-            new_cost = (existing['avg_cost'] * existing['quantity'] + price * req.quantity) / new_qty
-            conn.execute("""UPDATE positions SET quantity=?, avg_cost=?, updated_at=CURRENT_TIMESTAMP
-                         WHERE stock_code=?""", (new_qty, new_cost, req.stock_code))
+        # 更新持仓
+        if req.side == 'buy':
+            existing = conn.execute("SELECT * FROM positions WHERE stock_code=?", (req.stock_code,)).fetchone()
+            if existing:
+                new_qty = existing['quantity'] + req.quantity
+                new_cost = (existing['avg_cost'] * existing['quantity'] + price * req.quantity) / new_qty
+                conn.execute("""UPDATE positions SET quantity=?, avg_cost=?, updated_at=CURRENT_TIMESTAMP
+                             WHERE stock_code=?""", (new_qty, new_cost, req.stock_code))
+            else:
+                conn.execute("""INSERT INTO positions (stock_code, quantity, avg_cost, current_value)
+                             VALUES (?, ?, ?, ?)""", (req.stock_code, req.quantity, price, price * req.quantity))
+
+            conn.execute("UPDATE account SET current_balance = current_balance - ?, updated_at=CURRENT_TIMESTAMP",
+                         (total + fee,))
         else:
-            conn.execute("""INSERT INTO positions (stock_code, quantity, avg_cost, current_value)
-                         VALUES (?, ?, ?, ?)""", (req.stock_code, req.quantity, price, price * req.quantity))
+            conn.execute("""UPDATE positions SET quantity = quantity - ?, updated_at=CURRENT_TIMESTAMP
+                         WHERE stock_code=?""", (req.quantity, req.stock_code))
+            conn.execute("UPDATE account SET current_balance = current_balance + ?, updated_at=CURRENT_TIMESTAMP",
+                         (total - fee,))
 
-        conn.execute("UPDATE account SET current_balance = current_balance - ?, updated_at=CURRENT_TIMESTAMP",
-                     (total + fee,))
-    else:
-        conn.execute("""UPDATE positions SET quantity = quantity - ?, updated_at=CURRENT_TIMESTAMP
-                     WHERE stock_code=?""", (req.quantity, req.stock_code))
-        conn.execute("UPDATE account SET current_balance = current_balance + ?, updated_at=CURRENT_TIMESTAMP",
-                     (total - fee,))
-
-    conn.commit()
-    account = conn.execute("SELECT * FROM account WHERE id=1").fetchone()
-    conn.close()
-
-    return {"status": "success", "total": round(total, 2), "fee": fee, "balance": round(account['current_balance'], 2)}
+        conn.commit()
+        account = conn.execute("SELECT * FROM account WHERE id=1").fetchone()
+        return {"status": "success", "total": round(total, 2), "fee": fee, "balance": round(account['current_balance'], 2)}
 
 # ====== 行业轮动 ======
 @app.get("/api/industry-rotation")
@@ -499,29 +560,27 @@ async def get_global_market():
 @app.get("/api/predictions/history")
 async def get_prediction_history(stock_code: str = None, limit: int = 50):
     """查看预测历史"""
-    conn = get_db()
-    query = "SELECT * FROM predictions"
-    params = []
-    if stock_code:
-        query += " WHERE stock_code = ?"
-        params.append(stock_code)
-    query += " ORDER BY predicted_at DESC LIMIT ?"
-    params.append(limit)
-    rows = conn.execute(query, params).fetchall()
-    conn.close()
+    with get_db_context() as conn:
+        query = "SELECT * FROM predictions"
+        params = []
+        if stock_code:
+            query += " WHERE stock_code = ?"
+            params.append(stock_code)
+        query += " ORDER BY predicted_at DESC LIMIT ?"
+        params.append(limit)
+        rows = conn.execute(query, params).fetchall()
     return {"predictions": [dict(r) for r in rows]}
 
 # ====== 系统状态 ======
 @app.get("/api/status")
 async def get_status():
     """系统状态"""
-    conn = get_db()
-    total_pred = conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
-    total_trades = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
-    total_positions = conn.execute("SELECT COUNT(*) FROM positions WHERE quantity > 0").fetchone()[0]
-    account = dict(conn.execute("SELECT * FROM account WHERE id=1").fetchone() or {})
-    stock_count = conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]
-    conn.close()
+    with get_db_context() as conn:
+        total_pred = conn.execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+        total_trades = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        total_positions = conn.execute("SELECT COUNT(*) FROM positions WHERE quantity > 0").fetchone()[0]
+        account = dict(conn.execute("SELECT * FROM account WHERE id=1").fetchone() or {})
+        stock_count = conn.execute("SELECT COUNT(*) FROM stocks").fetchone()[0]
 
     import os
     model_count = len([f for f in os.listdir(Path(__file__).parent.parent / 'models')
@@ -563,9 +622,8 @@ async def check_positions_risk():
     """检查所有持仓的风控状态"""
     from core.risk_manager import RiskManager
     rm = RiskManager()
-    conn = get_db()
-    rows = conn.execute("SELECT * FROM positions WHERE quantity > 0").fetchall()
-    conn.close()
+    with get_db_context() as conn:
+        rows = conn.execute("SELECT * FROM positions WHERE quantity > 0").fetchall()
     alerts = []
     for row in rows:
         pos = dict(row)
@@ -647,10 +705,9 @@ async def datasource_status():
 @app.get("/api/performance")
 async def get_performance():
     from core.data_fallback import PerformanceAnalytics
-    conn = get_db()
-    positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE quantity > 0").fetchall()]
-    trades = [dict(r) for r in conn.execute("SELECT * FROM trades ORDER BY traded_at DESC LIMIT 100").fetchall()]
-    conn.close()
+    with get_db_context() as conn:
+        positions = [dict(r) for r in conn.execute("SELECT * FROM positions WHERE quantity > 0").fetchall()]
+        trades = [dict(r) for r in conn.execute("SELECT * FROM trades ORDER BY traded_at DESC LIMIT 100").fetchall()]
     pa = PerformanceAnalytics()
     return {
         'portfolio': pa.analyze_portfolio(positions, trades),
@@ -668,23 +725,22 @@ async def scan_signals():
 
 @app.get("/api/signals/history")
 async def get_signal_history(limit: int = 20):
-    conn = get_db()
-    try:
-        rows = conn.execute('SELECT p.*, s.name FROM predictions p JOIN stocks s ON p.stock_code = s.code ORDER BY p.predicted_at DESC LIMIT ?', (limit,)).fetchall()
-        signals = []
-        for r in rows:
-            d = dict(r)
-            # Convert any bytes fields to float
-            for k, v in d.items():
-                if isinstance(v, bytes):
-                    try:
-                        d[k] = float(v)
-                    except:
-                        d[k] = 0
-            signals.append(d)
-    except:
-        signals = []
-    conn.close()
+    with get_db_context() as conn:
+        try:
+            rows = conn.execute('SELECT p.*, s.name FROM predictions p JOIN stocks s ON p.stock_code = s.code ORDER BY p.predicted_at DESC LIMIT ?', (limit,)).fetchall()
+            signals = []
+            for r in rows:
+                d = dict(r)
+                # Convert any bytes fields to float
+                for k, v in d.items():
+                    if isinstance(v, bytes):
+                        try:
+                            d[k] = float(v)
+                        except:
+                            d[k] = 0
+                signals.append(d)
+        except:
+            signals = []
     return {'signals': signals}
 
 @app.get("/api/logs")
@@ -697,13 +753,47 @@ async def get_logs(tail: int = 50):
 
 @app.get("/api/stocks/search")
 async def search_stocks(q: str = ''):
-    conn = get_db()
-    if q:
-        rows = conn.execute('SELECT * FROM stocks WHERE name LIKE ? OR code LIKE ? LIMIT 20', (f'%{q}%', f'%{q}%')).fetchall()
-    else:
-        rows = conn.execute('SELECT * FROM stocks LIMIT 20').fetchall()
-    conn.close()
-    return {'stocks': [dict(r) for r in rows]}
+    try:
+        pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+        with open(pool_path) as f:
+            pool = json.load(f)
+        watchlist = pool.get('watchlist', [])
+    except:
+        watchlist = []
+    
+    matched = []
+    if q and q.strip():
+        ql = q.lower().strip()
+        matched = [s for s in watchlist if ql in s['name'].lower() or ql in s['symbol'].lower()]
+    
+    if len(matched) < 5 and q and q.strip():
+        try:
+            import requests as _req
+            _url = f'https://suggest3.sinajs.cn/suggest/type=11,12,13,14,15,21,22,31,41,42,43,44,45,46,51,52,61,62&key={q}'
+            _r = _req.get(_url, timeout=3, headers={'Referer': 'https://finance.sina.com.cn'})
+            if _r.text and '=' in _r.text:
+                _parts = _r.text.split('"')[1].split(';') if '"' in _r.text else _r.text.split(';')
+                seen_codes = set(s.get('symbol', '') for s in matched)
+                for item in _parts:
+                    fields = item.split(',')
+                    if len(fields) >= 3:
+                        _sym = fields[2]
+                        _name = fields[4] if len(fields) > 4 else ''
+                        if _sym not in seen_codes and _name:
+                            matched.append({'symbol': _sym, 'name': _name, 'sector': ''})
+                            seen_codes.add(_sym)
+                            if len(matched) >= 20: break
+        except: pass
+    
+    result = []
+    for s in matched[:20]:
+        result.append({
+            'code': s.get('symbol', ''),
+            'name': s.get('name', ''),
+            'sector': s.get('sector', ''),
+            'symbol': s.get('symbol', '')
+        })
+    return {'stocks': result}
 
 
 # ====== Phase 6: GNN + 强化学习 ======
@@ -777,11 +867,10 @@ async def get_leaderboard(symbol: str = None):
 async def get_candidates(limit: int = 50, page: int = 1):
     '''候选列表 - 从数据库获取股票，实时价格'''
     import time
-    conn = get_db()
-    total = conn.execute('SELECT COUNT(*) FROM stocks WHERE is_active = 1').fetchone()[0]
-    offset = (page - 1) * limit
-    rows = conn.execute('SELECT code, name, sector FROM stocks WHERE is_active = 1 ORDER BY code LIMIT ? OFFSET ?', (limit, offset)).fetchall()
-    conn.close()
+    with get_db_context() as conn:
+        total = conn.execute('SELECT COUNT(*) FROM stocks WHERE is_active = 1').fetchone()[0]
+        offset = (page - 1) * limit
+        rows = conn.execute('SELECT code, name, sector FROM stocks WHERE is_active = 1 ORDER BY code LIMIT ? OFFSET ?', (limit, offset)).fetchall()
     
     stocks = []
     for row in rows:
@@ -814,3 +903,145 @@ async def get_candidates(limit: int = 50, page: int = 1):
         'page_size': limit,
         'total_pages': (total + limit - 1) // limit,
     }
+
+
+@app.get("/api/kline/{symbol}")
+async def get_kline(symbol: str, days: int = 90):
+    """获取 K 线数据（使用 DataLoader）"""
+    try:
+        from src.data_loader import DataLoader
+        dl = DataLoader()
+        df = dl.load_price_data(symbol, days)
+        if df is None or len(df) == 0:
+            return {"success": False, "error": "K 线数据为空"}
+        klines = []
+        for _, row in df.iterrows():
+            klines.append({
+                'date': str(row['date'])[:10],
+                'open': round(float(row['open']), 2),
+                'close': round(float(row['close']), 2),
+                'high': round(float(row['high']), 2),
+                'low': round(float(row['low']), 2),
+                'volume': int(row['volume'])
+            })
+        return {"success": True, "klines": klines, "count": len(klines)}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+@app.post("/api/stocks/add")
+async def add_stock(req: dict):
+    pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+    code = req.get('code', '')
+    name = req.get('name', '')
+    sector = req.get('sector', '')
+    try:
+        with open(pool_path) as f:
+            pool = json.load(f)
+    except:
+        pool = {"watchlist": [], "update_time": ""}
+    watchlist = pool.get('watchlist', [])
+    exists = any(s.get('symbol') == code or s.get('code') == code for s in watchlist)
+    if not exists:
+        watchlist.append({'symbol': code, 'name': name, 'sector': sector})
+        pool['watchlist'] = watchlist
+        pool['update_time'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(pool_path, 'w', encoding='utf-8') as f:
+            json.dump(pool, f, ensure_ascii=False, indent=2)
+        return {"success": True, "message": f"已添加 {name}"}
+    return {"success": False, "message": "已在池中"}
+
+
+@app.post("/api/training/remove")
+async def training_remove(req: dict):
+    pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+    code = req.get('code', '')
+    try:
+        with open(pool_path) as f:
+            pool = json.load(f)
+    except:
+        return {"success": False, "message": "池文件不存在"}
+    watchlist = pool.get('watchlist', [])
+    pool['watchlist'] = [s for s in watchlist if s.get('symbol') != code and s.get('code') != code]
+    pool['update_time'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with open(pool_path, 'w', encoding='utf-8') as f:
+        json.dump(pool, f, ensure_ascii=False, indent=2)
+    return {"success": True, "message": "已移除"}
+
+
+@app.post("/api/stocks/batch-remove")
+async def batch_remove_stocks(req: dict):
+    """批量从股票池移除"""
+    pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+    codes = req.get('codes', [])
+    if not codes:
+        return {"success": False, "message": "未提供股票代码"}
+    try:
+        with open(pool_path) as f:
+            pool = json.load(f)
+    except:
+        return {"success": False, "message": "池文件不存在"}
+    watchlist = pool.get('watchlist', [])
+    remove_set = set(codes)
+    old_count = len(watchlist)
+    pool['watchlist'] = [s for s in watchlist if s.get('symbol') not in remove_set and s.get('code') not in remove_set]
+    new_count = len(pool['watchlist'])
+    pool['update_time'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with open(pool_path, 'w', encoding='utf-8') as f:
+        json.dump(pool, f, ensure_ascii=False, indent=2)
+    return {"success": True, "message": f"已移除 {old_count - new_count} 只"}
+
+
+@app.get("/api/training/list")
+async def training_list():
+    pool_path = Path(__file__).parent.parent / 'stock_pool.json'
+    try:
+        with open(pool_path) as f:
+            pool = json.load(f)
+        watchlist = pool.get('watchlist', [])
+        models_dir = Path(__file__).parent.parent / 'models'
+        model_files = set(f.name for f in models_dir.glob('*.pth')) if models_dir.exists() else set()
+        result = []
+        for s in watchlist:
+            sym = s.get('symbol', '')
+            code = sym.replace('SH','').replace('SZ','').replace('HK','')
+            has_model = any(code in f for f in model_files)
+            result.append({
+                'code': sym,
+                'name': s.get('name', ''),
+                'sector': s.get('sector', ''),
+                'trained': has_model,
+                'status': 'done' if has_model else 'pending'
+            })
+        return {'stocks': result, 'total': len(result)}
+    except Exception as e:
+        return {'stocks': [], 'total': 0, 'error': str(e)}
+
+
+@app.get("/api/training/progress")
+async def training_progress():
+    return {"running": False, "progress": 0, "total": 0}
+
+
+_VALID_STOCK_CODE = __import__('re').compile(r'^[A-Za-z]{2}\d{5,6}$|^\d{5,6}$|^\d{5,6}\.[A-Za-z]{2}$')
+
+@app.post("/api/training/start")
+async def training_start(req: dict):
+    """开始训练单支股票"""
+    code = req.get('code', '')
+    if not code:
+        return {"success": False, "message": "缺少股票代码"}
+    if not _VALID_STOCK_CODE.match(str(code)):
+        return {"success": False, "message": "无效的股票代码格式: " + str(code)}
+    try:
+        import subprocess
+        base_dir = str(Path(__file__).parent.parent)
+        subprocess.Popen(
+            ['python3', '-c',
+             f'import sys; sys.path.insert(0, {base_dir!r}); '
+             f'from core.trainer import train_single; '
+             f'train_single(sys.argv[1])',
+             code],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return {"success": True, "message": "已开始训练 " + code}
+    except Exception as e:
+        return {"success": False, "message": str(e)}

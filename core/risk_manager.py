@@ -121,6 +121,44 @@ class RiskManager:
             'total_trades': len(trade_returns)
         }
 
+    def check_trade(self, stock_code: str, price: float, quantity: int,
+                    positions: List[Dict], total_assets: float,
+                    extra: Dict = None) -> Dict:
+        """综合交易检查 — 给 API /api/trade/check 使用"""
+        if price <= 0:
+            return {'allowed': False, 'reason': '价格无效'}
+        
+        proposed_value = price * quantity
+        
+        # 单票仓位限制
+        max_single = self.max_single_position * total_assets
+        if proposed_value > max_single:
+            return {'allowed': False, 'reason': f'超出单票仓位限制 ({self.max_single_position*100:.0f}%)'}
+        
+        # 总仓位限制
+        total_position_value = sum(p.get('current_value', 0) for p in positions)
+        if total_position_value + proposed_value > total_assets:
+            return {'allowed': False, 'reason': '超出总仓位限制'}
+        
+        # 现金预留
+        min_cash = self.min_cash_pct * total_assets
+        if total_assets - (total_position_value + proposed_value) < min_cash:
+            return {'allowed': False, 'reason': f'需保留 {self.min_cash_pct*100:.0f}% 现金'}
+        
+        return {'allowed': True, 'reason': '通过风控检查'}
+
+    def check_stop_loss(self, position: Dict, current_price: float) -> Dict:
+        """止损检查 — 给 API /api/risk/positions 使用"""
+        entry_price = position.get('avg_cost', current_price)
+        if entry_price <= 0:
+            return {'action': 'hold', 'reason': '无成本价'}
+        pnl_pct = (current_price - entry_price) / entry_price
+        if pnl_pct <= self.stop_loss_pct:
+            return {'action': 'sell', 'reason': f'触及止损 ({pnl_pct*100:.1f}%)'}
+        if pnl_pct >= self.take_profit_pct:
+            return {'action': 'sell', 'reason': f'触及止盈 ({pnl_pct*100:.1f}%)'}
+        return {'action': 'hold', 'reason': '正常'}
+
     def calc_bias(self, returns: np.ndarray) -> Dict:
         """偏度、峰度（用于长尾风险分析）"""
         if len(returns) < 3:

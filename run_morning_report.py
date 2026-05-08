@@ -30,7 +30,7 @@ REGIME_MAP = {
     'volatile': '🌪️高波动',
 }
 
-for stock in pool[:15]:
+for stock in pool:
     symbol = stock['symbol']
     name = stock['name']
     try:

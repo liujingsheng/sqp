@@ -84,7 +84,7 @@ class DataLoader:
         Returns:
             DataFrame with columns: date, open, high, low, close, volume
         """
-        cache_file = self.data_dir / f"{symbol.replace('.', '_')}_price_{days}d.parquet"
+        cache_file = self.data_dir / f"{symbol.replace('.', '_')}_price_{days}d.pkl"
         
         # 检查缓存 (1 天有效期)
         if not force_refresh and cache_file.exists():
@@ -93,7 +93,7 @@ class DataLoader:
                 age_hours = (datetime.now().timestamp() - stat.st_mtime) / 3600
                 
                 if age_hours < 24:
-                    df = pd.read_parquet(cache_file)
+                    df = pd.read_pickle(cache_file)
                     if len(df) >= days * 0.8:  # 缓存数据足够
                         print(f"[DataLoader] 从缓存加载 {symbol} 数据 ({len(df)} 条，{age_hours:.1f} 小时前)")
                         return df
@@ -192,7 +192,7 @@ class DataLoader:
             print(f"[DataLoader] 使用实时数据备用 ({len(df)} 条)")
         
         # 保存到缓存
-        df.to_parquet(cache_file, index=False)
+        df.to_pickle(cache_file)
         print(f"[DataLoader] 已缓存 {symbol} 数据到 {cache_file}")
         
         return df

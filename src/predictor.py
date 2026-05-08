@@ -401,6 +401,8 @@ class StockPredictor:
         news_list = news_data.get('news', []) if isinstance(news_data, dict) else news_data
 
         # ==== 实时价融合 + 跳空检测 ====
+        # TODO: Replace requests.get() with httpx.AsyncClient to avoid blocking the event loop
+        # The caller (server.py) wraps predict() in run_in_executor as a temporary mitigation
         _gap_warning = None  # 跳空标记：None/('up',pct)/('down',pct)
         try:
             import requests as _req
@@ -411,21 +413,28 @@ class StockPredictor:
                 _parts = _resp.text.split('"')[1].split(',')
                 if len(_parts) > 3:
                     _prev_close = float(_parts[2])
+                    _prev_close = float(_parts[2])
                     _realtime_price = float(_parts[3])
-                    _gap_pct = (_realtime_price - _prev_close) / _prev_close * 100
                     
-                    _last_close = float(price_df['close'].iloc[-1])
-                    _hist_gap = abs(_realtime_price - _last_close) / _last_close * 100
-                    
-                    if _hist_gap > 2:
-                        print(f'[实时融合] 历史最新价={_last_close:.2f}, 实时价={_realtime_price:.2f}, '
-                              f'偏差={_hist_gap:.1f}%, 跳空={_gap_pct:+.1f}%, 融合到预测输入')
-                        # 替换最后一条close为实时价，让模型感知今天的跳空
-                        price_df.loc[price_df.index[-1], 'close'] = _realtime_price
-                        if _gap_pct > 0:
-                            _gap_warning = ('up', _gap_pct)
+                    # 验证实时价格有效性
+                    if _realtime_price > 0:
+                        _gap_pct = (_realtime_price - _prev_close) / _prev_close * 100
+                        _last_close = float(price_df['close'].iloc[-1])
+                        _hist_gap = abs(_realtime_price - _last_close) / _last_close * 100
+                        
+                        if _hist_gap > 2:
+                            print(f'[实时融合] 历史最新价={_last_close:.2f}, 实时价={_realtime_price:.2f}, '
+                                  f'偏差={_hist_gap:.1f}%, 跳空={_gap_pct:+.1f}%, 融合到预测输入')
+                            # 替换最后一条 close 为实时价，让模型感知今天的跳空
+                            price_df.loc[price_df.index[-1], 'close'] = _realtime_price
+                            if _gap_pct > 0:
+                                _gap_warning = ('up', _gap_pct)
+                            else:
+                                _gap_warning = ('down', abs(_gap_pct))
                         else:
-                            _gap_warning = ('down', abs(_gap_pct))
+                            print(f'[实时融合] 实时价={_realtime_price:.2f}, 偏差={_hist_gap:.1f}% < 2%, 使用历史数据')
+                    else:
+                        print(f'[实时融合] 实时价无效 ({_realtime_price}), 使用历史数据')
         except Exception as _e:
             print(f'[实时融合] 获取实时价失败: {_e}')
         
@@ -501,14 +510,16 @@ class StockPredictor:
         if abs(result.confidence - _raw_conf) > 0.05:
             print(f'[置信度校准] {_raw_conf:.2%} → {result.confidence:.2%}')
         
-        # 7. V8.4 动量过滤器 - 补涨检测
-        if hasattr(result, 'signal') and price_df is not None and len(price_df) >= 20:
+        # 7. V8.4 动量过滤器 - 补涨检测（只在数据足够长时生效）
+        if hasattr(result, 'signal') and price_df is not None and len(price_df) >= 40:
             close = price_df['close']
             ret5 = (close.iloc[-1] - close.iloc[-5]) / close.iloc[-5] if len(close) >= 5 else 0
             ret10 = (close.iloc[-1] - close.iloc[-10]) / close.iloc[-10] if len(close) >= 10 else 0
             ret20 = (close.iloc[-1] - close.iloc[-20]) / close.iloc[-20]
             
-            original = result.signal
+            # 只在最近10日波动明显时才做动量修正
+            if abs(ret10) > 0.05:
+                original = result.signal
             # 规则1：预测SELL但已经跌很多 → 超卖反弹
             if result.signal == 'SELL' and ret20 < -0.15:
                 result.signal = 'BUY'
@@ -529,6 +540,12 @@ class StockPredictor:
                 result.signal = 'HOLD'
                 result.confidence *= 0.7
                 print(f'[V8.5 动量] {original}→HOLD (弱势 ret10={ret10:.1%})')
+        
+        # V9.0: 记录预测到准确率追踪
+        try:
+            self._log_prediction(symbol, result)
+        except:
+            pass
         
         return result
     
@@ -712,6 +729,45 @@ class StockPredictor:
             'method': 'statistical_fallback',
             'reason': f'统计预测 ({'; '.join(signals)})'
         }
+    
+    def _log_prediction(self, symbol, result):
+        """记录预测结果到准确率追踪文件"""
+        import json
+        from pathlib import Path
+        from datetime import datetime
+        
+        try:
+            fpath = Path(__file__).parent.parent / 'accuracy_tracking.json'
+            if not fpath.exists():
+                return
+            with open(fpath, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            
+            current_price = result.current_price if hasattr(result, 'current_price') else 0
+            conf = result.confidence if hasattr(result, 'confidence') else 0.5
+            sig = result.signal if hasattr(result, 'signal') else 'HOLD'
+            pred_prices = result.predicted_prices if hasattr(result, 'predicted_prices') else []
+            pred_5d = round(float(pred_prices[4]), 2) if len(pred_prices) >= 5 else 0
+            
+            record = {
+                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "symbol": symbol,
+                "signal": sig,
+                "confidence": round(float(conf), 4),
+                "current_price": round(float(current_price), 2),
+                "predicted_5d_price": pred_5d
+            }
+            
+            data['predictions'].append(record)
+            # 只保留最近 10000 条
+            if len(data['predictions']) > 10000:
+                data['predictions'] = data['predictions'][-10000:]
+            data['summary']['total_predictions'] = len(data['predictions'])
+            
+            with open(fpath, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except:
+            pass
     
     def predict_batch(self, symbols: list, days: int = 120) -> list:
         """批量预测"""
