@@ -38,7 +38,7 @@ def main():
         sys.stdout.flush()
         
         try:
-            df = loader.load_price_data(symbol, days=1500)
+            df = loader.load_price_data(symbol, days=500)  # 训练需要更多数据，保留500天
             if df is None or len(df) < 200:
                 print(' SKIP')
                 continue

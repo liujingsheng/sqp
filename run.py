@@ -23,7 +23,7 @@ def cmd_predict(symbol):
     
     print(f'🦐 SQP 多Agent辩论预测: {symbol}')
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data(symbol, days=500)
+    df = loader.load_price_data(symbol, days=360)
     
     t0 = time.time()
     result = debate_predict(symbol, df, verbose=True)

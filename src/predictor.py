@@ -668,7 +668,7 @@ class StockPredictor:
             price_df = df.copy()
             price_df['symbol'] = symbol
         else:
-            price_df = self.data_loader.load_price_data(symbol, days=730 if days < 730 else days)
+            price_df = self.data_loader.load_price_data(symbol, days=360 if days < 360 else days)
             price_df['symbol'] = symbol
 
         # 3. 加载新闻

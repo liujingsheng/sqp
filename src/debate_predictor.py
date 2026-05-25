@@ -893,7 +893,7 @@ def debate_predict(symbol: str, price_df: pd.DataFrame = None,
     # 加载数据
     if price_df is None:
         loader = DataLoader(cache_dir='data')
-        price_df = loader.load_price_data(symbol, days=500)
+        price_df = loader.load_price_data(symbol, days=360)
         if price_df is None or len(price_df) < 60:
             return {'signal': 'HOLD', 'confidence': 0.0, 'reasoning': '数据不足'}
     
@@ -936,7 +936,7 @@ if __name__ == '__main__':
     
     from data_loader import DataLoader
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data(symbol, days=500)
+    df = loader.load_price_data(symbol, days=360)
     
     result = debate_predict(symbol, df, verbose=True)
     

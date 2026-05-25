@@ -39,7 +39,7 @@ class MultiAgentBacktest:
         self.sell_threshold = 0.46  # P0调优: 收紧卖出 (从0.40提到0.46,减少误卖)
         self.trend_check_window = 20  # 买入前趋势检查: 20日收益必须>-8%才允许买入
     
-    def run_one(self, symbol, days=180):
+    def run_one(self, symbol, days=360):
         loader = DataLoader(cache_dir='data')
         price_df = loader.load_price_data(symbol, days=max(days * 3, 500))
         if price_df is None or len(price_df) < 120:
@@ -382,7 +382,7 @@ def main():
         print(f'{"─"*50}')
         
         # 加载该股数据
-        df = loader.load_price_data(symbol, days=500)
+        df = loader.load_price_data(symbol, days=360)
         if df is None: continue
         
         code = symbol.replace('.SH','').replace('.SZ','')

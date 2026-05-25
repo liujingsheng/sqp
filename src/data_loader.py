@@ -70,7 +70,7 @@ class DataLoader:
         # 2. 如果没有缓存或缓存空，全量拉取
         if existing is None or existing.empty:
             print(f'[DataLoader] {symbol} 无规范缓存，全量拉取...')
-            df = self._fetch_full(symbol, days=730)
+            df = self._fetch_full(symbol, days=360)
             if df is not None and not df.empty:
                 df.to_pickle(cache_path)
                 print(f'[DataLoader] 已缓存 {symbol} → {cache_path.name} ({len(df)} 条)')
@@ -213,7 +213,7 @@ class DataLoader:
         data = self.fetcher.get_multiple_real_time_quotes(symbols)
         return {code: d.get('current_price', 0) for code, d in data.items()}
     
-    def load_price_data(self, symbol: str, days: int = 730, force_refresh: bool = False) -> Optional[pd.DataFrame]:
+    def load_price_data(self, symbol: str, days: int = 360, force_refresh: bool = False) -> Optional[pd.DataFrame]:
         """
         加载股票价格数据 — 优先增量更新，失败时回退到旧缓存+API拉取
 

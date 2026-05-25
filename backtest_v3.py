@@ -36,7 +36,7 @@ class V3Backtest:
         self.buy_threshold = 0.45   # 研发R3: 置信度门控(0.35→0.45)
         self.sell_threshold = 0.35
     
-    def run_one(self, symbol, days=180):
+    def run_one(self, symbol, days=360):
         p = StockPredictor(verbose=False)
         loader = DataLoader(cache_dir='data')
         

@@ -24,7 +24,7 @@ def test_sequence_tower_regression():
     from data_loader import DataLoader
 
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data('600519.SH', days=730)
+    df = loader.load_price_data('600519.SH', days=360)
 
     if df is None or len(df) < 200:
         print('SKIP: 数据不足')
@@ -72,7 +72,7 @@ def test_transformer_regression():
     from data_loader import DataLoader
 
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data('600519.SH', days=730)
+    df = loader.load_price_data('600519.SH', days=360)
 
     if df is None or len(df) < 200:
         print('SKIP: 数据不足')
@@ -162,7 +162,7 @@ def test_cross_sectional():
     from fundamental_loader import FundamentalLoader
 
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data('600519.SH', days=365)
+    df = loader.load_price_data('600519.SH', days=360)
 
     if df is None:
         print('SKIP: 数据不足')
@@ -192,7 +192,7 @@ def test_position_sizer():
     from data_loader import DataLoader
 
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data('600519.SH', days=365)
+    df = loader.load_price_data('600519.SH', days=360)
 
     if df is None:
         print('SKIP: 数据不足')
@@ -234,7 +234,7 @@ def test_walk_forward():
     from data_loader import DataLoader
 
     loader = DataLoader(cache_dir='data')
-    df = loader.load_price_data('600519.SH', days=500)
+    df = loader.load_price_data('600519.SH', days=360)
 
     if df is None or len(df) < 200:
         print('SKIP: 数据不足')

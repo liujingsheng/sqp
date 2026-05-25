@@ -295,7 +295,7 @@ def run_walk_forward(symbols: List[str], predictor_builder,
     results = []
 
     for symbol in symbols:
-        df = loader.load_price_data(symbol, days=730)
+        df = loader.load_price_data(symbol, days=360)
         if df is None or len(df) < 200:
             continue
 

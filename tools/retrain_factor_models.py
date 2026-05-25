@@ -141,7 +141,7 @@ def train_one_stock(code: str, symbol: str, force_retrain: bool = False,
     # 1. 加载数据
     try:
         loader = DataLoader(source='akshare', cache_dir=str(DATA_DIR))
-        df = loader.load_price_data(symbol, days=730)
+        df = loader.load_price_data(symbol, days=360)
     except Exception as e:
         if verbose:
             print(f"  ❌ 数据加载失败: {e}")

@@ -506,7 +506,7 @@ class BacktestEngine:
         
         # 加载数据
         print("\n📥 加载价格数据...")
-        price_df = self.load_price_data(symbol, days=500)
+        price_df = self.load_price_data(symbol, days=360)
         if price_df is None or len(price_df) < 200:
             return {'error': '数据不足'}
         
