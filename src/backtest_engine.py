@@ -15,21 +15,26 @@ import json
 import warnings
 warnings.filterwarnings('ignore')
 
+from src.entry_optimizer import EntryOptimizer
+
 
 class BacktestEngine:
     """回测引擎"""
     
-    def __init__(self, data_dir: str = None, initial_capital: float = 1000000):
+    def __init__(self, data_dir: str = None, initial_capital: float = 1000000,
+                 entry_optimizer: Optional[EntryOptimizer] = None):
         """
         初始化回测引擎
         
         Args:
             data_dir: 数据目录
             initial_capital: 初始资金（默认 100 万）
+            entry_optimizer: 进场优化器（可选，None 则使用默认 hybrid 策略）
         """
         self.data_dir = Path(data_dir) if data_dir else Path(__file__).parent.parent
         self.initial_capital = initial_capital
         self.results = {}
+        self.entry_optimizer = entry_optimizer or EntryOptimizer()
         
         # 交易成本参数
         self.commission_rate = 0.00025  # 佣金：万分之 2.5
@@ -41,22 +46,36 @@ class BacktestEngine:
         
     def load_price_data(self, symbol: str, days: int = 500) -> pd.DataFrame:
         """加载历史价格数据"""
-        possible_files = [
-            self.data_dir / 'data' / f'{symbol}_price_60d.parquet',
-            self.data_dir / 'data' / f'{symbol}_daily.csv',
+        import glob
+        data_dir = self.data_dir / 'data'
+        
+        # 优先匹配 {symbol}_{exchange}_price_{days}d.parquet 模式
+        patterns = [
+            str(data_dir / f'{symbol}_*_price_{days}d.parquet'),
+            str(data_dir / f'{symbol}_*_price_560d.parquet'),
+            str(data_dir / f'{symbol}_*_price_500d.parquet'),
+            str(data_dir / f'{symbol}_*_price_420d.parquet'),
+            str(data_dir / f'{symbol}_*_price_360d.parquet'),
+            str(data_dir / f'{symbol}_*_price_300d.parquet'),
+            str(data_dir / f'{symbol}_price_120d.parquet'),
+            str(data_dir / f'{symbol}_price_60d.parquet'),
+            str(data_dir / f'{symbol}_daily.csv'),
         ]
         
-        for data_file in possible_files:
-            if data_file.exists():
-                if data_file.suffix == '.parquet':
-                    df = pd.read_parquet(data_file)
-                    if 'date' not in df.columns and 'trade_date' in df.columns:
-                        df['date'] = pd.to_datetime(df['trade_date'], format='%Y%m%d')
-                else:
-                    df = pd.read_csv(data_file, parse_dates=['date'])
-                
-                df = df.sort_values('date').tail(days)
-                return df
+        for pattern in patterns:
+            matches = sorted(glob.glob(pattern), reverse=True)
+            for data_file_str in matches:
+                data_file = Path(data_file_str)
+                if data_file.exists():
+                    if data_file.suffix == '.parquet':
+                        df = pd.read_parquet(data_file)
+                        if 'date' not in df.columns and 'trade_date' in df.columns:
+                            df['date'] = pd.to_datetime(df['trade_date'], format='%Y%m%d')
+                    else:
+                        df = pd.read_csv(data_file, parse_dates=['date'])
+                    
+                    df = df.sort_values('date').tail(days)
+                    return df
         
         return None
     
@@ -144,12 +163,34 @@ class BacktestEngine:
         # 交易记录
         trade_log = []
         
+        # 回撤控制增强: 跟踪每笔持仓的入场价和峰值
+        position_entry_price = 0.0
+        position_peak_price = 0.0
+        position_drawdown = 0.0
+        portfolio_peak_value = self.initial_capital
+        portfolio_drawdown = 0.0
+        position_cooling_days = 0  # 冷却期计数器
+
+        # 进场优化器: 重置状态
+        self.entry_optimizer.reset()
+        entry_opt_log = []  # 记录进场优化事件
+        # 构建完整的原始 df（含 high/low）供优化器使用
+        price_full = price_df.reset_index(drop=True)
+        
         for i, (idx, signal) in enumerate(signals.items()):
             current_price = price_df.loc[idx, 'close']
             date = price_df.loc[idx, 'date']
+            data_i = price_df.index.get_loc(idx)  # 在完整 df 中的位置
+            
+            # 回撤控制增强: 更新持仓峰值和回撤
+            if shares > 0:
+                position_peak_price = max(position_peak_price, current_price)
+                position_drawdown = (current_price - position_peak_price) / position_peak_price if position_peak_price > 0 else 0
             
             # 计算当前组合价值
             portfolio_value = cash + shares * current_price
+            portfolio_peak_value = max(portfolio_peak_value, portfolio_value)
+            portfolio_drawdown = (portfolio_value - portfolio_peak_value) / portfolio_peak_value if portfolio_peak_value > 0 else 0
             portfolio_values.append({
                 'date': date,
                 'cash': cash,
@@ -158,31 +199,142 @@ class BacktestEngine:
                 'value': portfolio_value
             })
             
-            if signal == 1 and cash > 0:
-                # 买入信号
-                # 计算可买股数（考虑滑点和佣金）
-                effective_price = current_price * (1 + self.slippage_rate)
-                max_shares = int(cash / (effective_price * 1.01))  # 留 1% 余量
-                buy_shares = max(max_shares // self.min_shares * self.min_shares, 0)
+            # 回撤控制增强: 冷却期处理
+            if position_cooling_days > 0:
+                position_cooling_days -= 1
+
+            # === 进场优化: 检查待执行的限价单 ===
+            if shares == 0 and self.entry_optimizer.has_pending_for(symbol):
+                filled, fill_price, desc = self.entry_optimizer.check_pending_orders(
+                    symbol, price_full, data_i)
+                if filled:
+                    # 限价单成交，执行买入
+                    position_multiplier = 1.0
+                    if portfolio_drawdown < -0.10:
+                        position_multiplier = 0.5
+                    available_cash = cash * position_multiplier
+                    max_shares = int(available_cash / (fill_price * 1.01))
+                    buy_shares = max(max_shares // self.min_shares * self.min_shares, 0)
+                    if buy_shares > 0:
+                        cost = buy_shares * fill_price
+                        commission = cost * self.commission_rate
+                        total_cost = cost + commission
+                        if total_cost <= cash:
+                            cash -= total_cost
+                            shares += buy_shares
+                            position_entry_price = fill_price
+                            position_peak_price = fill_price
+                            position_drawdown = 0.0
+                            trade_log.append({
+                                'date': date,
+                                'type': 'BUY_ENTRY_OPT',
+                                'price': current_price,
+                                'exec_price': float(fill_price),
+                                'shares': buy_shares,
+                                'cost': float(total_cost),
+                                'cash_after': float(cash),
+                                'shares_after': int(shares),
+                                'entry_note': desc,
+                                'position_multiplier': position_multiplier
+                            })
+                            entry_opt_log.append({
+                                'date': str(date),
+                                'type': 'filled',
+                                'desc': desc,
+                                'fill_price': float(fill_price),
+                                'signal_price': float(current_price)
+                            })
+                            continue  # 已买入，跳过后续信号
+            
+            # 回撤控制增强: 单股东最大回撤 > 15% → 强制平仓不再买入
+            if shares > 0 and position_drawdown < -0.15:
+                effective_price = current_price * (1 - self.slippage_rate)
+                revenue = shares * effective_price
+                commission = revenue * self.commission_rate
+                stamp_tax = revenue * self.stamp_tax
+                total_revenue = revenue - commission - stamp_tax
                 
-                if buy_shares > 0:
-                    cost = buy_shares * effective_price
-                    commission = cost * self.commission_rate
-                    total_cost = cost + commission
-                    
-                    if total_cost <= cash:
-                        cash -= total_cost
-                        shares += buy_shares
-                        
-                        trade_log.append({
-                            'date': date,
-                            'type': 'BUY',
-                            'price': current_price,
-                            'shares': buy_shares,
-                            'cost': total_cost,
-                            'cash_after': cash,
-                            'shares_after': shares
-                        })
+                trade_log.append({
+                    'date': date,
+                    'type': 'SELL',
+                    'price': current_price,
+                    'shares': shares,
+                    'revenue': total_revenue,
+                    'cash_after': cash + total_revenue,
+                    'shares_after': 0,
+                    'reason': f'drawdown_protect:{position_drawdown:.1%}'
+                })
+                
+                cash += total_revenue
+                shares = 0
+                position_entry_price = 0.0
+                position_peak_price = 0.0
+                position_drawdown = 0.0
+                position_cooling_days = 20  # 回撤保护后冷却20天
+                print(f'[回撤保护] ⛔ {symbol} 持仓回撤{position_drawdown:.1%} > 15%, 强制平仓+' +
+                      (f'冷却{position_cooling_days}天' if position_cooling_days > 0 else ''))
+                continue
+            
+            if signal == 1 and cash > 0 and position_cooling_days == 0:
+                # 买入信号 → 使用进场优化器
+                opt_price, opt_desc = self.entry_optimizer.get_entry_price(
+                    symbol, 'BUY', current_price, price_full, data_i)
+
+                if opt_price is not None:
+                    # 优化器允许立即进场（突破确认/均线回踩等）
+                    effective_price = opt_price
+                    position_multiplier = 1.0
+                    if portfolio_drawdown < -0.10:
+                        position_multiplier = 0.5
+                        if not hasattr(self, '_risk_log_count'):
+                            self._risk_log_count = 0
+                        self._risk_log_count += 1
+                        if self._risk_log_count % 20 == 1 or self._risk_log_count <= 3:
+                            print(f'[组合风控] ⚠️ 组合回撤{portfolio_drawdown:.1%} > 10%, 仓位降至50% (第{self._risk_log_count}次)')
+
+                    available_cash = cash * position_multiplier
+                    max_shares = int(available_cash / (effective_price * 1.01))
+                    buy_shares = max(max_shares // self.min_shares * self.min_shares, 0)
+
+                    if buy_shares > 0:
+                        cost = buy_shares * effective_price
+                        commission = cost * self.commission_rate
+                        total_cost = cost + commission
+
+                        if total_cost <= cash:
+                            cash -= total_cost
+                            shares += buy_shares
+                            position_entry_price = effective_price
+                            position_peak_price = effective_price
+                            position_drawdown = 0.0
+
+                            trade_log.append({
+                                'date': date,
+                                'type': 'BUY_ENTRY_OPT',
+                                'price': current_price,
+                                'exec_price': float(effective_price),
+                                'shares': buy_shares,
+                                'cost': float(total_cost),
+                                'cash_after': float(cash),
+                                'shares_after': int(shares),
+                                'entry_note': opt_desc,
+                                'position_multiplier': position_multiplier
+                            })
+                            entry_opt_log.append({
+                                'date': str(date),
+                                'type': 'direct',
+                                'desc': opt_desc,
+                                'fill_price': float(effective_price),
+                                'signal_price': float(current_price)
+                            })
+                else:
+                    # 优化器延迟进场（设限价单等待），记录日志
+                    entry_opt_log.append({
+                        'date': str(date),
+                        'type': 'pending',
+                        'desc': opt_desc,
+                        'signal_price': float(current_price)
+                    })
             
             elif signal == -1 and shares > 0:
                 # 卖出信号
@@ -205,6 +357,9 @@ class BacktestEngine:
                 
                 cash += total_revenue
                 shares = 0
+                position_entry_price = 0.0
+                position_peak_price = 0.0
+                position_drawdown = 0.0
         
         # 最终组合价值
         final_price = price_df.iloc[-1]['close']
@@ -236,11 +391,12 @@ class BacktestEngine:
         
         # 胜率
         winning_trades = [t for t in trade_log if t['type'] == 'SELL']
+        buy_types = ('BUY', 'BUY_ENTRY_OPT')
         if len(winning_trades) >= 2:
             trade_returns = []
             for i in range(1, len(winning_trades)):
                 buy_trade = trade_log[trade_log.index(winning_trades[i]) - 1]
-                if buy_trade['type'] == 'BUY':
+                if buy_trade['type'] in buy_types:
                     ret = (winning_trades[i]['revenue'] - buy_trade['cost']) / buy_trade['cost']
                     trade_returns.append(ret)
             win_rate = sum(1 for r in trade_returns if r > 0) / len(trade_returns) if trade_returns else 0
@@ -255,6 +411,10 @@ class BacktestEngine:
         else:
             profit_factor = 0
         
+        # 收集进场优化统计
+        entry_stats = self.entry_optimizer.stats.copy()
+        entry_stats['entry_opt_log'] = entry_opt_log[-20:]  # 最近 20 条
+
         result = {
             'symbol': symbol,
             'period': {
@@ -282,7 +442,7 @@ class BacktestEngine:
             },
             'trades': {
                 'total_trades': len(trade_log),
-                'buy_trades': sum(1 for t in trade_log if t['type'] == 'BUY'),
+                'buy_trades': sum(1 for t in trade_log if t['type'] in ('BUY', 'BUY_ENTRY_OPT')),
                 'sell_trades': len(winning_trades),
                 'win_rate': win_rate,
                 'profit_factor': profit_factor
@@ -292,6 +452,7 @@ class BacktestEngine:
                 'slippage_rate': self.slippage_rate,
                 'stamp_tax': self.stamp_tax
             },
+            'entry_optimization': entry_stats,
             'trade_log': trade_log[-10:],  # 最近 10 笔交易
             'timestamp': datetime.now().isoformat()
         }
@@ -402,15 +563,26 @@ class BacktestEngine:
         output_dir = self.data_dir / 'data'
         output_dir.mkdir(parents=True, exist_ok=True)
         
-        # 保存详细结果
+        # 保存详细结果（处理 Timestamp 序列化）
+        def _json_serializer(obj):
+            if isinstance(obj, (pd.Timestamp, datetime)):
+                return obj.isoformat()
+            if isinstance(obj, (np.integer,)):
+                return int(obj)
+            if isinstance(obj, (np.floating,)):
+                return float(obj)
+            if isinstance(obj, np.ndarray):
+                return obj.tolist()
+            return str(obj)
+        
         output_file = output_dir / f'{symbol}_backtest_results.json'
         with open(output_file, 'w', encoding='utf-8') as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
+            json.dump(result, f, ensure_ascii=False, indent=2, default=_json_serializer)
         
         # 追加历史
         history_file = output_dir / 'backtest_history.jsonl'
         with open(history_file, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(result, ensure_ascii=False) + '\n')
+            f.write(json.dumps(result, ensure_ascii=False, default=_json_serializer) + '\n')
     
     def _print_report(self, result: Dict):
         """打印回测报告"""

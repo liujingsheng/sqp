@@ -12,3 +12,7 @@ __pycache__/
 .DS_Store
 *.json
 *.parquet
+*.pkl
+NGROK_KEY.md
+.cleanup_backup_*
+.cleanup_backup_*

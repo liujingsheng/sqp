@@ -1,0 +1,71 @@
+{
+  "version": "1.0",
+  "description": "实盘交易配置 - 小资金测试（1-2万）",
+  "capital": {
+    "initial": 20000,
+    "max_position_per_stock": 0.30,
+    "max_total_position": 0.80,
+    "min_cash_reserve": 0.20
+  },
+  "risk_control": {
+    "max_loss_per_trade": 0.08,
+    "max_position_loss": 0.05,
+    "daily_loss_limit": 0.03,
+    "max_trades_per_day": 3,
+    "cooling_period_after_loss": 1
+  },
+  "trading_rules": {
+    "min_confidence": 0.65,
+    "min_trend_days": 10,
+    "require_ma5_gt_ma10": true,
+    "require_price_near_ma10": true,
+    "ma10_deviation_pct": 0.02,
+    "require_20d_uptrend": false
+  },
+  "take_profit": {
+    "direct_take_profit_at": 0.20,
+    "trailing_activate_at": 0.15,
+    "trailing_drawdown": 0.05,
+    "enable_trailing": true
+  },
+  "stop_loss": {
+    "fixed_stop_loss": 0.08,
+    "enable_stop_loss": true
+  },
+  "stocks_pool": [
+    "600028.SH",
+    "600436.SH",
+    "600519.SH",
+    "600161.SH",
+    "600547.SH",
+    "600489.SH",
+    "600582.SH",
+    "600048.SH",
+    "600570.SH",
+    "600600.SH",
+    "600690.SH",
+    "600761.SH",
+    "600563.SH",
+    "002507.SZ",
+    "002415.SZ",
+    "000729.SZ",
+    "002714.SZ",
+    "000603.SZ",
+    "002422.SZ",
+    "002475.SZ"
+  ],
+  "schedule": {
+    "prediction_time": "09:15",
+    "execution_time": "09:30",
+    "noon_check": "11:25",
+    "afternoon_check": "14:30",
+    "closing_review": "15:05"
+  },
+  "notification": {
+    "wechat_enabled": true,
+    "email_enabled": false,
+    "notify_on_trade": true,
+    "notify_on_profit": 0.10,
+    "notify_on_loss": 0.05
+  }
+}

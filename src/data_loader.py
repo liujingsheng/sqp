@@ -72,13 +72,13 @@ class DataLoader:
         data = self.fetcher.get_multiple_real_time_quotes(symbols)
         return {code: d.get('current_price', 0) for code, d in data.items()}
     
-    def load_price_data(self, symbol: str, days: int = 30, force_refresh: bool = False) -> Optional[pd.DataFrame]:
+    def load_price_data(self, symbol: str, days: int = 730, force_refresh: bool = False) -> Optional[pd.DataFrame]:
         """
         加载股票价格数据（真实历史 K 线 + 缓存）
         
         Args:
             symbol: 股票代码 (如 600519.SH)
-            days: 获取天数
+            days: 获取天数（默认730天，约2年）
             force_refresh: 是否强制刷新（忽略缓存）
         
         Returns:
@@ -129,6 +129,43 @@ class DataLoader:
                     print(f"[DataLoader] 成功获取 {normalized_symbol} 历史数据 (新浪 API, {len(df)} 条)")
             except Exception as e:
                 print(f"[DataLoader] 新浪 API 失败：{e}")
+        
+        # 如果新浪数据不足 60 条，尝试 Baostock（更稳定，无需token）
+        if df is None or df.empty or len(df) < 60:
+            try:
+                from baostock_data import get_stock_history_baostock
+                print(f"[DataLoader] 新浪数据不足({len(df) if df is not None and not df.empty else 0}条)，尝试 Baostock...")
+                bs_df = get_stock_history_baostock(normalized_symbol, days=days)
+                if bs_df is not None and len(bs_df) > 0:
+                    df = bs_df
+                    print(f"[DataLoader] 成功获取 {normalized_symbol} 历史数据 (Baostock, {len(df)} 条)")
+            except Exception as e:
+                print(f"[DataLoader] Baostock 失败：{e}")
+        
+        # 如果 Baostock 数据仍不足 60 条，改用 akshare
+        if df is None or df.empty or len(df) < 60:
+            try:
+                import akshare as ak
+                print(f"[DataLoader] Baostock数据不足({len(df) if df is not None and not df.empty else 0}条)，改用 akshare...")
+                # 提取代码（去掉后缀）
+                code = normalized_symbol.split('.')[0]
+                # akshare 需要市场标识：sh 或 sz
+                market = 'sh' if normalized_symbol.endswith('.SH') else 'sz'
+                ak_symbol = f"{market}{code}"
+                # 获取历史数据
+                ak_df = ak.stock_zh_a_hist(symbol=ak_symbol, period="daily", adjust="qfq")
+                if ak_df is not None and not ak_df.empty:
+                    # 重命名列
+                    ak_df = ak_df.rename(columns={'日期':'date','开盘':'open','最高':'high','最低':'low','收盘':'close','成交量':'volume'})
+                    ak_df['date'] = pd.to_datetime(ak_df['date'])
+                    ak_df = ak_df.sort_values('date').reset_index(drop=True)
+                    # 只保留最近 days 天
+                    if len(ak_df) > days:
+                        ak_df = ak_df.tail(days)
+                    df = ak_df
+                    print(f"[DataLoader] 成功获取 {normalized_symbol} 历史数据 (akshare, {len(df)} 条)")
+            except Exception as e:
+                print(f"[DataLoader] akshare 失败：{e}")
                 import traceback
                 traceback.print_exc()
         
@@ -198,60 +235,45 @@ class DataLoader:
         return df
     
     def load_news(self, symbol: str, days: int = 7, stock_name: str = None) -> List[Dict]:
-        """
-        加载股票相关新闻（真实新闻）
-        
-        Args:
-            symbol: 股票代码
-            days: 获取天数
-            stock_name: 股票名称（可选，用于更精准的新闻匹配）
-        
-        Returns:
-            新闻列表
-        """
-        cache_file = self.cache_dir / f"{symbol.replace('.', '_')}_news_{days}d.json"
-        
-        # 检查缓存 (12 小时有效期)
+        """加载新闻 — 从 NewsAggregator 抓取并缓存"""
+        code = symbol.replace('.SH', '').replace('.SZ', '').replace('.HK', '')
+        cache_file = self.cache_dir / 'news_cache' / f'{code}_{datetime.now().strftime("%Y%m%d")}.json'
+
+        # 尝试今日缓存
         if cache_file.exists():
             try:
-                stat = cache_file.stat()
-                age_hours = (datetime.now().timestamp() - stat.st_mtime) / 3600
-                
-                if age_hours < 12:
-                    with open(cache_file, 'r', encoding='utf-8') as f:
-                        news = json.load(f)
-                    print(f"[DataLoader] 从缓存加载 {symbol} 新闻 ({age_hours:.1f} 小时前)")
+                with open(cache_file) as f:
+                    cached = json.load(f)
+                news = cached.get('news', [])
+                if news:
                     return news
-            except Exception as e:
-                print(f"[DataLoader] 读取新闻缓存失败：{e}")
-        
-        # 获取真实新闻（使用 news_aggregator_simple.py - AKShare + RSS）
-        print(f"[DataLoader] 获取 {symbol} 真实新闻...")
-        
+            except Exception:
+                pass
+
+        # 抓取新闻
         try:
-            from news_aggregator_simple import SimpleNewsAggregator
-            aggregator = SimpleNewsAggregator()
-            
-            # 从 symbol 中提取股票代码（如 600519.SH → 600519）
-            stock_code = symbol.split('.')[0] if '.' in symbol else symbol
-            # 如果未提供股票名称，使用股票代码作为名称
-            if not stock_name:
-                stock_name = stock_code
-            
-            news = aggregator.aggregate(symbol, stock_name, days=7)
-            
-            if news and len(news) > 0:
-                # 保存到缓存
-                with open(cache_file, 'w', encoding='utf-8') as f:
-                    json.dump(news, f, ensure_ascii=False, indent=2)
-                print(f"[DataLoader] 获取 {len(news)} 条真实新闻，已缓存")
-                return news
-            else:
-                print(f"[DataLoader] 未获取到 {symbol} 新闻，使用空列表")
-                return []
-                
+            from news_aggregator import NewsAggregator
+            agg = NewsAggregator(cache_dir=str(self.cache_dir / 'news_cache'))
+            raw = agg.fetch_all(stock_name or symbol, code)
+            # 合并所有新闻来源
+            news_list = []
+            for key in ['announcements', 'stock_news', 'industry_news', 'macro_news']:
+                for item in raw.get(key, []):
+                    news_list.append({
+                        'title': item.get('title', ''),
+                        'content': item.get('content', item.get('summary', '')),
+                        'date': item.get('date', str(datetime.now().date())),
+                        'source': item.get('source', key),
+                        'type': key,
+                    })
+            # 缓存
+            if news_list:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                with open(cache_file, 'w') as f:
+                    json.dump({'news': news_list, 'fetch_time': datetime.now().isoformat()},
+                             f, ensure_ascii=False, default=str)
+            return news_list
         except Exception as e:
-            print(f"[DataLoader] 获取新闻失败：{e}")
             return []
     
     def get_stock_info(self, symbol: str) -> Optional[Dict]:

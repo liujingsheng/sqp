@@ -65,10 +65,10 @@ def get_stock_realtime(symbol: str) -> Optional[dict]:
 
 def get_stock_kline(symbol: str, days: int = 30, ktype: str = 'D') -> Optional[pd.DataFrame]:
     """
-    获取 A 股 K 线数据（腾讯财经）
+    获取 A 股/港股 K 线数据（腾讯财经）
     
     Args:
-        symbol: 股票代码
+        symbol: 股票代码（如 600519.SH, 01088.HK）
         days: 天数
         ktype: K 线类型 D=日 K, W=周 K, M=月 K
         
@@ -82,6 +82,9 @@ def get_stock_kline(symbol: str, days: int = 30, ktype: str = 'D') -> Optional[p
             tencent_symbol = f'sh{code}'
         elif exchange == 'SZ':
             tencent_symbol = f'sz{code}'
+        elif exchange.upper() == 'HK':
+            # 港股格式：hk + 5位数字（如01088→hk01088）
+            tencent_symbol = f'hk{code.zfill(5)}'
         else:
             tencent_symbol = symbol
     else:

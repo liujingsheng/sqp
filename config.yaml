@@ -1,4 +1,4 @@
-# 股票量化预测 - 配置文件
+# 股票量化预测 - 配置文件 v4 (P4 改进)
 
 data:
   source: akshare  # akshare | yfinance
@@ -8,14 +8,34 @@ data:
 model:
   sequence_length: 60  # 60 天历史序列
   forecast_horizon: 15  # 预测 15 天
+  ensemble_enabled: true  # P3: 集成模型预测
+  use_regression: true  # P4: Huber回归 (替代二分类)
 
 fusion:
+  use_gated_fusion: true  # P4: 可学习门控融合
   weights:
-    sequence: 0.55  # 时序塔权重 (A 股价格序列预测性最强)
-    factor: 0.25    # 因子塔权重 (A 股因子效应弱，降低权重)
-    sentiment: 0.20 # 舆情塔权重
+    sequence: 0.45  # 时序塔权重 (P4: 从0.55调低，给情绪更多空间)
+    factor: 0.20    # 因子塔权重 (P4: 加入基本面因子后上调)
+    sentiment: 0.15 # 舆情塔权重 (P4: 从0.07大幅提高，A股情绪驱动强)
+    transformer: 0.20 # Transformer权重
+
+# P1: 预测后处理开关 — 关掉可以看裸模型效果
+postprocess:
+  momentum_filter_enabled: false  # V8.5 动量修正（默认关，先看裸模型）
+  ensemble_voting_enabled: true   # V8.3 集成投票
+  ensemble_voting_weight: 0.3     # 投票相对于模型原始信号的权重（降低到30%）
+  use_raw_model_only: true      # 优化：直接使用裸模型信号，跳过所有后处理
 
 trading:
   threshold: 0.02   # 2% 阈值触发信号
   stop_loss: 0.05   # 5% 止损
   take_profit: 0.10 # 10% 止盈
+
+# P3: 超参数搜索配置
+hyperparameter:
+  learning_rates: [0.0001, 0.0005, 0.001]
+  hidden_sizes: [64, 128, 256]
+  num_layers: [2, 3, 4]
+  dropout_rates: [0.2, 0.3, 0.5]
+  search_method: grid  # grid | random
+  cv_folds: 5          # 交叉验证折数

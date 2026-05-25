@@ -1,0 +1,27 @@
+{
+    "pythonPath": "/usr/bin/python3",
+    "venvPath": null,
+    "venv": null,
+    "reportMissingImports": true,
+    "reportMissingClassDefinition": true,
+    "reportUnknownMemberType": "warning",
+    "reportUnknownParameterType": "warning",
+    "reportUnknownVariableType": "warning",
+    "useLibraryCodeForTypes": true,
+    "typeCheckingMode": "basic",
+    "include": [
+        "src/**/*.py",
+        "api/**/*.py"
+    ],
+    "exclude": [
+        "**/__pycache__/**",
+        "**/node_modules/**",
+        "archive/**",
+        "venv/**",
+        "models/**"
+    ],
+    "defineConstant": {
+        "SRC_DIR": "src",
+        "API_DIR": "api"
+    }
+}
