@@ -22,11 +22,11 @@ from real_time_data import RealTimeDataFetcher
 
 class DataLoader:
     """数据加载器 - 使用真实数据源"""
-    
+
     def __init__(self, source: str = 'akshare', cache_dir: Optional[str] = None):
         """
         初始化数据加载器
-        
+
         Args:
             source: 数据源 (akshare, yfinance, tencent, sina)
             cache_dir: 缓存目录路径
@@ -37,6 +37,147 @@ class DataLoader:
         self.data_dir.mkdir(exist_ok=True)
         self.cache_dir = Path(cache_dir) if cache_dir else PROJECT_ROOT / "cache"
         self.cache_dir.mkdir(exist_ok=True)
+        self._canonical_dir = self.data_dir / 'canonical'
+        self._canonical_dir.mkdir(exist_ok=True)
+
+    def _canonical_path(self, symbol: str) -> Path:
+        """每只股票唯一的规范缓存路径"""
+        code = symbol.replace('.', '_').upper()
+        return self._canonical_dir / f'{code}.pkl'
+
+    def incremental_update(self, symbol: str) -> Optional[pd.DataFrame]:
+        """
+        增量更新：只拉取缓存最新日期之后的数据，合并后保存。
+        首次调用时全量拉取。
+
+        Returns:
+            DataFrame，失败返回 None
+        """
+        cache_path = self._canonical_path(symbol)
+        existing = None
+        last_date = None
+
+        # 1. 加载已有缓存
+        if cache_path.exists():
+            try:
+                existing = pd.read_pickle(cache_path)
+                if existing is not None and not existing.empty:
+                    existing['date'] = pd.to_datetime(existing['date'])
+                    last_date = existing['date'].max()
+            except Exception:
+                pass
+
+        # 2. 如果没有缓存或缓存空，全量拉取
+        if existing is None or existing.empty:
+            print(f'[DataLoader] {symbol} 无规范缓存，全量拉取...')
+            df = self._fetch_full(symbol, days=730)
+            if df is not None and not df.empty:
+                df.to_pickle(cache_path)
+                print(f'[DataLoader] 已缓存 {symbol} → {cache_path.name} ({len(df)} 条)')
+            return df
+
+        # 3. 判断是否需要增量
+        today = datetime.now()
+        days_since = (today - last_date).days if last_date else 999
+        # 今天数据通常收盘后才更新，所以允许1天延迟
+        if days_since <= 1:
+            print(f'[DataLoader] {symbol} 缓存最新 ({last_date.strftime("%Y-%m-%d")}, {len(existing)} 条)')
+            return existing
+
+        # 4. 增量拉取
+        print(f'[DataLoader] {symbol} 缓存滞后 {days_since} 天 (最新{last_date.strftime("%Y-%m-%d")})，增量更新...')
+        new_df = self._fetch_full(symbol, days=days_since + 5)  # 多拉几天确保覆盖
+        if new_df is None or new_df.empty:
+            return existing
+
+        new_df['date'] = pd.to_datetime(new_df['date'])
+        new_data = new_df[new_df['date'] > last_date]
+
+        if new_data.empty:
+            # 无新数据，更新时间戳
+            cache_path.touch()
+            return existing
+
+        # 5. 合并去重
+        merged = pd.concat([existing, new_data], ignore_index=True)
+        merged['date'] = pd.to_datetime(merged['date'])
+        merged = merged.drop_duplicates(subset=['date'], keep='last').sort_values('date').reset_index(drop=True)
+        merged.to_pickle(cache_path)
+        print(f'[DataLoader] {symbol} 增量更新完成: +{len(new_data)} 条 → {len(merged)} 条总 ({merged["date"].iloc[0].strftime("%Y-%m-%d")} ~ {merged["date"].iloc[-1].strftime("%Y-%m-%d")})')
+        return merged
+
+    def _fetch_full(self, symbol: str, days: int) -> Optional[pd.DataFrame]:
+        """全量拉取（复用现有 load_price_data 的拉取逻辑，但不读写旧缓存）"""
+        # 使用临时文件路径避免覆盖规范缓存
+        old_cache_file = self.data_dir / f"{symbol.replace('.', '_')}_price_{days}d.pkl"
+        # 强制跳过24h缓存检查，直接拉取
+        return self._fetch_from_apis(symbol, days)
+
+    def _fetch_from_apis(self, symbol: str, days: int) -> Optional[pd.DataFrame]:
+        """原始 API 拉取逻辑（从 load_price_data 提取）"""
+        # 标准化
+        normalized_symbol = symbol.upper().strip()
+        if normalized_symbol.startswith('SZ') or normalized_symbol.startswith('SH'):
+            code = normalized_symbol[2:]
+            market = normalized_symbol[:2]
+            normalized_symbol = f"{code}.{market}"
+        elif '.' not in normalized_symbol:
+            if normalized_symbol.startswith('60') or normalized_symbol.startswith('688'):
+                normalized_symbol = f"{normalized_symbol}.SH"
+            elif normalized_symbol.startswith('00') or normalized_symbol.startswith('30'):
+                normalized_symbol = f"{normalized_symbol}.SZ"
+        if '.' in normalized_symbol:
+            code, market = normalized_symbol.split('.')
+            normalized_symbol = f"{code}.{market.upper()}"
+
+        df = None
+
+        # 新浪
+        if normalized_symbol.endswith('.SH') or normalized_symbol.endswith('.SZ'):
+            try:
+                from sina_data import get_stock_history_sina
+                df = get_stock_history_sina(normalized_symbol, days=days)
+            except Exception as e:
+                print(f'[DataLoader] 新浪 API 失败：{e}')
+
+        # Baostock 回退
+        if df is None or df.empty or len(df) < 60:
+            try:
+                from baostock_data import get_stock_history_baostock
+                df = get_stock_history_baostock(normalized_symbol, days=days)
+            except Exception as e:
+                print(f'[DataLoader] Baostock 失败：{e}')
+
+        # akshare 回退
+        if df is None or df.empty or len(df) < 60:
+            try:
+                import akshare as ak
+                code = normalized_symbol.split('.')[0]
+                market = 'sh' if normalized_symbol.endswith('.SH') else 'sz'
+                ak_df = ak.stock_zh_a_hist(symbol=f'{market}{code}', period='daily', adjust='qfq')
+                if ak_df is not None and not ak_df.empty:
+                    ak_df = ak_df.rename(columns={'日期':'date','开盘':'open','最高':'high','最低':'low','收盘':'close','成交量':'volume'})
+                    ak_df['date'] = pd.to_datetime(ak_df['date'])
+                    ak_df = ak_df.sort_values('date').reset_index(drop=True)
+                    if len(ak_df) > days:
+                        ak_df = ak_df.tail(days)
+                    df = ak_df
+            except Exception as e:
+                print(f'[DataLoader] akshare 失败：{e}')
+
+        return df if df is not None and not df.empty else None
+
+    def cleanup_old_cache(self):
+        """删除旧格式的缓存文件（{symbol}_price_{days}d.pkl）"""
+        removed = 0
+        for f in self.data_dir.glob('*_price_*d.*'):
+            f.unlink()
+            removed += 1
+        for f in self.data_dir.glob('*_backtest_results.json'):
+            f.unlink()
+            removed += 1
+        print(f'[DataLoader] 清理 {removed} 个旧缓存文件')
+        return removed
     
     def get_real_time_price(self, symbol: str) -> Optional[float]:
         """获取实时价格（返回单一价格值）"""
@@ -74,100 +215,38 @@ class DataLoader:
     
     def load_price_data(self, symbol: str, days: int = 730, force_refresh: bool = False) -> Optional[pd.DataFrame]:
         """
-        加载股票价格数据（真实历史 K 线 + 缓存）
-        
+        加载股票价格数据 — 优先增量更新，失败时回退到旧缓存+API拉取
+
         Args:
             symbol: 股票代码 (如 600519.SH)
-            days: 获取天数（默认730天，约2年）
-            force_refresh: 是否强制刷新（忽略缓存）
-        
-        Returns:
-            DataFrame with columns: date, open, high, low, close, volume
+            days: 需要的数据天数
+            force_refresh: 是否强制刷新
         """
+        # 1. 尝试增量更新
+        if not force_refresh:
+            df = self.incremental_update(symbol)
+            if df is not None and len(df) >= days * 0.8:
+                if len(df) > days:
+                    df = df.tail(days)
+                return df
+
+        # 2. 回退：旧缓存
         cache_file = self.data_dir / f"{symbol.replace('.', '_')}_price_{days}d.pkl"
-        
-        # 检查缓存 (1 天有效期)
         if not force_refresh and cache_file.exists():
             try:
                 stat = cache_file.stat()
                 age_hours = (datetime.now().timestamp() - stat.st_mtime) / 3600
-                
                 if age_hours < 24:
                     df = pd.read_pickle(cache_file)
-                    if len(df) >= days * 0.8:  # 缓存数据足够
-                        print(f"[DataLoader] 从缓存加载 {symbol} 数据 ({len(df)} 条，{age_hours:.1f} 小时前)")
+                    if len(df) >= days * 0.8:
+                        print(f"[DataLoader] 从旧缓存加载 {symbol} ({len(df)} 条)")
                         return df
-            except Exception as e:
-                print(f"[DataLoader] 读取缓存失败：{e}")
-        
-        # 获取历史 K 线数据
+            except Exception:
+                pass
+
+        # 3. 全量拉取
         print(f"[DataLoader] 获取 {symbol} 历史 K 线数据 ({days} 天)...")
-        
-        # 标准化股票代码格式：支持 SZ301308, SH600519, 301308.sz 等多种格式 → XXXXXX.SZ/SH
-        normalized_symbol = symbol.upper().strip()
-        if normalized_symbol.startswith('SZ') or normalized_symbol.startswith('SH'):
-            code = normalized_symbol[2:]
-            market = normalized_symbol[:2]
-            normalized_symbol = f"{code}.{market}"
-        elif '.' not in normalized_symbol:
-            if normalized_symbol.startswith('60') or normalized_symbol.startswith('688'):
-                normalized_symbol = f"{normalized_symbol}.SH"
-            elif normalized_symbol.startswith('00') or normalized_symbol.startswith('30'):
-                normalized_symbol = f"{normalized_symbol}.SZ"
-        if '.' in normalized_symbol:
-            code, market = normalized_symbol.split('.')
-            normalized_symbol = f"{code}.{market.upper()}"
-        
-        df = None
-        
-        # 策略 1: A 股使用新浪财经 API
-        if normalized_symbol.endswith('.SH') or normalized_symbol.endswith('.SZ'):
-            try:
-                from sina_data import get_stock_history_sina
-                df = get_stock_history_sina(normalized_symbol, days=days)
-                if df is not None and len(df) > 0:
-                    print(f"[DataLoader] 成功获取 {normalized_symbol} 历史数据 (新浪 API, {len(df)} 条)")
-            except Exception as e:
-                print(f"[DataLoader] 新浪 API 失败：{e}")
-        
-        # 如果新浪数据不足 60 条，尝试 Baostock（更稳定，无需token）
-        if df is None or df.empty or len(df) < 60:
-            try:
-                from baostock_data import get_stock_history_baostock
-                print(f"[DataLoader] 新浪数据不足({len(df) if df is not None and not df.empty else 0}条)，尝试 Baostock...")
-                bs_df = get_stock_history_baostock(normalized_symbol, days=days)
-                if bs_df is not None and len(bs_df) > 0:
-                    df = bs_df
-                    print(f"[DataLoader] 成功获取 {normalized_symbol} 历史数据 (Baostock, {len(df)} 条)")
-            except Exception as e:
-                print(f"[DataLoader] Baostock 失败：{e}")
-        
-        # 如果 Baostock 数据仍不足 60 条，改用 akshare
-        if df is None or df.empty or len(df) < 60:
-            try:
-                import akshare as ak
-                print(f"[DataLoader] Baostock数据不足({len(df) if df is not None and not df.empty else 0}条)，改用 akshare...")
-                # 提取代码（去掉后缀）
-                code = normalized_symbol.split('.')[0]
-                # akshare 需要市场标识：sh 或 sz
-                market = 'sh' if normalized_symbol.endswith('.SH') else 'sz'
-                ak_symbol = f"{market}{code}"
-                # 获取历史数据
-                ak_df = ak.stock_zh_a_hist(symbol=ak_symbol, period="daily", adjust="qfq")
-                if ak_df is not None and not ak_df.empty:
-                    # 重命名列
-                    ak_df = ak_df.rename(columns={'日期':'date','开盘':'open','最高':'high','最低':'low','收盘':'close','成交量':'volume'})
-                    ak_df['date'] = pd.to_datetime(ak_df['date'])
-                    ak_df = ak_df.sort_values('date').reset_index(drop=True)
-                    # 只保留最近 days 天
-                    if len(ak_df) > days:
-                        ak_df = ak_df.tail(days)
-                    df = ak_df
-                    print(f"[DataLoader] 成功获取 {normalized_symbol} 历史数据 (akshare, {len(df)} 条)")
-            except Exception as e:
-                print(f"[DataLoader] akshare 失败：{e}")
-                import traceback
-                traceback.print_exc()
+        df = self._fetch_from_apis(symbol, days)
         
         # 策略 2: 港股使用腾讯财经（如果支持）
         if df is None or len(df) == 0:
@@ -228,10 +307,11 @@ class DataLoader:
             df['date'] = pd.to_datetime(df['date'])
             print(f"[DataLoader] 使用实时数据备用 ({len(df)} 条)")
         
-        # 保存到缓存
-        df.to_pickle(cache_file)
-        print(f"[DataLoader] 已缓存 {symbol} 数据到 {cache_file}")
-        
+        # 保存到规范缓存
+        if df is not None and not df.empty:
+            df.to_pickle(self._canonical_path(symbol))
+            print(f"[DataLoader] 已缓存 {symbol} 到规范路径 ({len(df)} 条)")
+
         return df
     
     def load_news(self, symbol: str, days: int = 7, stock_name: str = None) -> List[Dict]:
