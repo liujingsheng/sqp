@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-重训20只股票 — 参数匹配旧模型
-关键差异: epochs 60, lr 0.0003, 更长训练更慢学习
+全量重训所有股票 Sequence + Transformer 模型 (360日数据)
+用法: python3 retrain_all.py [--quick]
+  --quick  快速模式: 减少epochs (seq=30, trans=20) 适合全量128只
+  默认:     完整训练 (seq=80, trans=50) 适合20只核心
 """
-import sys, os, warnings, time
+import sys, os, warnings, time, json
 warnings.filterwarnings('ignore')
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 
@@ -17,61 +19,91 @@ from sequence_tower import SequenceTower
 from transformer_tower_pytorch import TransformerTowerPyTorch, get_best_device
 
 MODEL_DIR = Path(__file__).parent / 'models'
+QUICK = '--quick' in sys.argv
 
-STOCKS = [
-    '600519', '002415', '600547', '600489', '688981',
-    '000858', '000333', '601318', '600028', '600436',
-    '600161', '600582', '600048', '600570', '600600',
-    '600690', '002507', '000729', '002714', '002475'
-]
+# 从 stock_pool.json 加载全量股票
+def load_stock_pool():
+    pool_file = Path(__file__).parent / 'stock_pool.json'
+    if pool_file.exists():
+        with open(pool_file) as f:
+            pool = json.load(f)
+        codes = []
+        for s in pool.get('watchlist', []):
+            code = s.get('symbol', s) if isinstance(s, dict) else s
+            code = str(code).replace('.SH', '').replace('.SZ', '')
+            if code.isdigit() and len(code) == 6:
+                codes.append(code)
+        return codes
+    # fallback: 扫描 models/ 下已有模型
+    codes = set()
+    for f in MODEL_DIR.glob('*_sequence.pth'):
+        code = f.name.replace('_sequence.pth', '')
+        if code.isdigit() and len(code) == 6:
+            codes.add(code)
+    return sorted(codes)
 
 def get_symbol(code):
-    return code + ('.SH' if code.startswith('6') else '.SZ')
+    return code + ('.SH' if code.startswith('6') or code.startswith('688') else '.SZ')
 
 def main():
+    codes = load_stock_pool()
+    if not codes:
+        print('未找到股票')
+        return
+
+    seq_epochs = 30 if QUICK else 80
+    trans_epochs = 20 if QUICK else 50
+    mode = '快速' if QUICK else '完整'
+
+    print(f'全量重训 {len(codes)} 只股票 ({mode}: seq={seq_epochs}ep trans={trans_epochs}ep)')
     loader = DataLoader(cache_dir='data')
     t_total = time.time()
-    
-    for i, code in enumerate(STOCKS):
+    ok = fail = skip = 0
+
+    for i, code in enumerate(codes):
         symbol = get_symbol(code)
-        sys.stdout.write(f'[{i+1}/20] {code} ...')
-        sys.stdout.flush()
-        
+        elapsed = time.time() - t_total
+        eta = (elapsed / max(i, 1)) * (len(codes) - i) if i > 0 else 0
+        print(f'[{i+1}/{len(codes)}] {code} ({symbol})  ETA:{eta/60:.0f}min ...', end=' ', flush=True)
+
         try:
-            df = loader.load_price_data(symbol, days=500)  # 训练需要更多数据，保留500天
-            if df is None or len(df) < 200:
-                print(' SKIP')
+            df = loader.load_price_data(symbol, days=360)
+            if df is None or len(df) < 120:
+                print('SKIP 数据不足')
+                skip += 1
                 continue
-            
+
             close = df['close'].values.astype(np.float64)
             labels = np.zeros(len(df), dtype=np.float32)
             for j in range(len(df) - 5):
                 labels[j] = 1.0 if close[j+5] > close[j] else 0.0
             df['label_up_5d'] = labels
-            
-            # Seq: V5原版参数 epochs=80, lr=0.0003
+
+            # Sequence
             t0 = time.time()
             seq = SequenceTower(sequence_length=60, forecast_horizon=1, feature_size=48)
-            seq.train(df, epochs=80, batch_size=32, learning_rate=0.0003)
+            seq.train(df, epochs=seq_epochs, batch_size=32, learning_rate=0.0003)
             seq.save(str(MODEL_DIR / f'{code}_sequence.pth'))
             t_seq = time.time() - t0
-            
-            # Trans: V5原版参数 epochs=50, lr=0.001
+
+            # Transformer
             t0 = time.time()
             trans = TransformerTowerPyTorch(
                 d_model=64, num_heads=4, num_layers=3,
                 d_ff=256, dropout=0.1,
                 sequence_length=60, forecast_horizon=5, feature_size=48
             )
-            trans.train_model(df, epochs=50, batch_size=32, learning_rate=0.001)
+            trans.train_model(df, epochs=trans_epochs, batch_size=32, learning_rate=0.001)
             trans.save(str(MODEL_DIR / f'transformer_pytorch_{code}.pth'))
             t_trans = time.time() - t0
-            
-            print(f' OK Seq:{t_seq:.0f}s Trans:{t_trans:.0f}s')
+
+            print(f'OK Seq:{t_seq:.0f}s Trans:{t_trans:.0f}s')
+            ok += 1
         except Exception as e:
-            print(f' FAIL: {e}')
-    
-    print(f'\n重训完成! {time.time()-t_total:.0f}s')
+            print(f'FAIL: {e}')
+            fail += 1
+
+    print(f'\n重训完成! {time.time()-t_total:.0f}s 成功:{ok} 失败:{fail} 跳过:{skip}')
 
 if __name__ == '__main__':
     main()
