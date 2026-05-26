@@ -31,8 +31,19 @@ description: 基于深度学习的多Agent辩论股票量化预测系统 — P4 
 
 | 用户说 | 执行 |
 |--------|------|
-| "重新训练"、"重训模型" | `python3 retrain_all.py` （20只核心股 Sequence+Transformer） |
-| "只训XX股票" | 参考 `retrain_all.py` 改参数单股训练 |
+| "重新训练所有模型" | `python3 retrain_all.py --quick` （全量127只，13分钟） |
+| "完整重训核心股" | `python3 retrain_all.py` （20只，80+50epoch） |
+| "重训因子模型" | `python3 tools/retrain_factor_models.py --force` （XGBoost） |
+| "重训单只" | `python3 retrain_all.py --quick --codes 301308` |
+
+### 数据类
+
+| 用户说 | 执行 |
+|--------|------|
+| "清理数据缓存" | `python3 -c "from data_loader import DataLoader; DataLoader().cleanup_old_cache()"` |
+| "刷新某股票数据" | `DataLoader().load_price_data(symbol, force_refresh=True)` |
+
+数据默认 360 日 K 线。`DataLoader.incremental_update()` 自动增量拉取：首次全量，之后只拉最新几天合并去重。缓存路径 `data/canonical/{CODE}.pkl`。
 
 ### 系统类
 
@@ -77,7 +88,7 @@ result = p.predict('301308.SZ', use_multi_agent=True)  # 多Agent，较慢
 # 直接回测
 from backtest_v3 import V3Backtest
 bt = V3Backtest(capital=100000)
-report = bt.run_one('301308.SZ', days=180)
+report = bt.run_one('301308.SZ', days=360)
 ```
 
 ## 四塔模型
@@ -93,8 +104,9 @@ report = bt.run_one('301308.SZ', days=180)
 ## 数据流
 
 ```
-DataLoader (新浪→Baostock→akshare三级回退)
-  → 四塔各自预测
+DataLoader 增量更新 (新浪→Baostock→akshare三级回退)
+  └─ data/canonical/{CODE}.pkl  (每只股票一个规范缓存)
+  → 四塔各自预测 (360日K线)
   → GatedFusion 门控融合
   → 置信度校准 (accuracy_enhancer)
   → [可选] 集成投票 (ensemble_voting)
@@ -107,9 +119,9 @@ DataLoader (新浪→Baostock→akshare三级回退)
 - `config.yaml` — 融合权重、交易阈值、后处理开关
 - `stock_pool.json` — 128只A股股票池
 - `live_trading_config.json` — 实盘风控参数
-- `models/` — 训练好的 `.pth` 模型文件
-- `data/` — 价格缓存(Parquet/pkl) + `quant.db`
-- `memory/` — 分批回测结果和计划
+- `models/` — 训练好的模型 (137 Sequence + 137 Transformer + 127 Factor)
+- `data/canonical/` — 增量价格缓存，每只股票一个 `.pkl`
+- `retrain_all.py` — 全量模型重训 (默认快速模式 30+20 epoch，127只 ~13min)
 
 ## 环境
 
