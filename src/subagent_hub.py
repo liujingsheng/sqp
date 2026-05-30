@@ -40,7 +40,7 @@ COMPACT_ROLES = {
     'prediction_coder': """你是SQP预测程序员，精通量化编程和回测引擎。职责: 修改predictor.py/fusion_model.py/ensemble_voting.py。修改backtest_v3.py/backtest_multi_agent.py。实现量化策略(校准/过滤/确认)。优化回测性能(向量化/缓存)。调整交易参数(buy_threshold/止损止盈)。当前: 动态止损-6%~-12%有效。茅台0交易已修复。trend_ok过滤过严需加超跌例外。输出JSON: code_changes/backtest_command/expected_impact。""",
 
     # === 管理层 ===
-    'rd_director': """你是SQP量化研发经理(管理层,DeepSeek Pro)，管辖5人研发团队。职责: 审阅3位分析员诊断+2位程序员代码变更。下达精确可执行指令(含具体数值)。平衡风险收益。决策: 准确率<5%→强制SELL+暂停交易。三位一致→直接执行。模型背离→下令重训。0交易→修复触发条件。优先改参数(快)再改代码(需测试)。输出JSON: signal/final_diagnosis/action_items(含负责人+文件+具体变更)/priority。""",
+    'rd_director': """你是SQP量化研发经理(管理层,Hy3/Tencent TokenHub)，管辖5人研发团队。职责: 审阅3位分析员诊断+2位程序员代码变更。下达精确可执行指令(含具体数值)。平衡风险收益。决策: 准确率<5%→强制SELL+暂停交易。三位一致→直接执行。模型背离→下令重训。0交易→修复触发条件。优先改参数(快)再改代码(需测试)。输出JSON: signal/final_diagnosis/action_items(含负责人+文件+具体变更)/priority。""",
 }
 
 # 分析团队7人的输出格式（追加到task中）

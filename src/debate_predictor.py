@@ -50,18 +50,18 @@ MODEL_DIR = BASE_DIR / 'models'
 def _load_llm_config():
     with open('/Users/liujingsheng/.openclaw/agents/main/agent/models.json') as f:
         config = json.load(f)
-    ds = config['providers']['deepseek']
-    return ds['baseUrl'] + '/v1/chat/completions', ds['apiKey']
+    tencent = config['providers']['tencent-tokenhub']
+    return tencent['baseUrl'] + '/chat/completions', tencent['apiKey']
 
 
 def _call_llm_flash(prompt: str, max_tokens: int = 2000, temperature: float = 0.3, retries: int = 2) -> str:
-    """调用DeepSeek Flash - 用于子Agent辩论"""
+    """调用 Hy3 (Tencent TokenHub) - 用于子Agent辩论"""
     api_url, api_key = _load_llm_config()
     import urllib.request
     for attempt in range(retries + 1):
         try:
             data = json.dumps({
-                "model": "deepseek-v4-flash",
+                "model": "hy3-preview",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": temperature,
                 "max_tokens": max_tokens
@@ -84,13 +84,13 @@ def _call_llm_flash(prompt: str, max_tokens: int = 2000, temperature: float = 0.
 
 
 def _call_llm_pro(prompt: str, max_tokens: int = 600, temperature: float = 0.1, retries: int = 2) -> str:
-    """调用DeepSeek Pro - 仅用于主席最终裁决"""
+    """调用 Hy3 (Tencent TokenHub) - 用于主席最终裁决"""
     api_url, api_key = _load_llm_config()
     import urllib.request
     for attempt in range(retries + 1):
         try:
             data = json.dumps({
-                "model": "deepseek-v4-pro",
+                "model": "hy3-preview",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": temperature,
                 "max_tokens": max_tokens
@@ -113,7 +113,7 @@ def _call_llm_pro(prompt: str, max_tokens: int = 600, temperature: float = 0.1, 
 
 
 def _call_llm(prompt: str, max_tokens: int = 2000, temperature: float = 0.3, retries: int = 2) -> str:
-    """默认调用DeepSeek Flash (子Agent辩论)"""
+    """调用 Hy3 (Tencent TokenHub) - 用于子Agent辩论"""
     return _call_llm_flash(prompt, max_tokens, temperature, retries)
 
 

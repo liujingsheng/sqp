@@ -545,12 +545,12 @@ class SentimentAnalyst:
             import urllib.request, json as _json
             with open('/Users/liujingsheng/.openclaw/agents/main/agent/models.json') as f:
                 config = _json.load(f)
-            ds = config['providers']['deepseek']
-            api_url = ds['baseUrl'] + '/v1/chat/completions'
-            api_key = ds['apiKey']
+            tencent = config['providers']['tencent-tokenhub']
+            api_url = tencent['baseUrl'] + '/chat/completions'
+            api_key = tencent['apiKey']
             
             data = _json.dumps({
-                "model": "deepseek-v4-flash",
+                "model": "hy3-preview",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.2,
                 "max_tokens": 800
@@ -774,27 +774,27 @@ class FundamentalAnalyst:
 }}"""
             
             with open('/Users/liujingsheng/.openclaw/agents/main/agent/models.json') as f:
-                ds_config = _json.load(f)
-            ds = ds_config['providers']['deepseek']
-            api_url = ds['baseUrl'] + '/v1/chat/completions'
-            
+                config = _json.load(f)
+            tencent = config['providers']['tencent-tokenhub']
+            api_url = tencent['baseUrl'] + '/chat/completions'
+
             llm_data = _json.dumps({
-                "model": "deepseek-v4-flash",
+                "model": "hy3-preview",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.2, "max_tokens": 600
             }).encode()
             req = urllib.request.Request(api_url, data=llm_data,
-                headers={'Authorization': f'Bearer {ds["apiKey"]}', 'Content-Type': 'application/json'})
+                headers={'Authorization': f'Bearer {tencent["apiKey"]}', 'Content-Type': 'application/json'})
             resp = urllib.request.urlopen(req, timeout=30)
             result = _json.loads(resp.read())
             content = result['choices'][0]['message']['content']
-            
+
             parsed = {}
             match = re.search(r'\{[^{}]*\}', content)
             if match:
                 try: parsed = _json.loads(match.group())
                 except: pass
-            
+
             signal = parsed.get('signal', 'HOLD').upper()
             if signal not in ('BUY', 'HOLD', 'SELL'): signal = 'HOLD'
             confidence = float(parsed.get('confidence', 0.5))
@@ -1087,21 +1087,21 @@ class QuantRDDirector:
             
             with open('/Users/liujingsheng/.openclaw/agents/main/agent/models.json') as f:
                 config = _json.load(f)
-            ds = config['providers']['deepseek']
-            api_url = ds['baseUrl'] + '/v1/chat/completions'
-            
+            tencent = config['providers']['tencent-tokenhub']
+            api_url = tencent['baseUrl'] + '/chat/completions'
+
             messages = []
             if system_prompt:
                 messages.append({"role": "system", "content": system_prompt})
             messages.append({"role": "user", "content": prompt})
-            
+
             data = _json.dumps({
-                "model": "deepseek-v4-flash",
+                "model": "hy3-preview",
                 "messages": messages,
                 "temperature": 0.2, "max_tokens": 800
             }).encode()
             req = urllib.request.Request(api_url, data=data,
-                headers={'Authorization': f'Bearer {ds["apiKey"]}', 'Content-Type': 'application/json'})
+                headers={'Authorization': f'Bearer {tencent["apiKey"]}', 'Content-Type': 'application/json'})
             resp = urllib.request.urlopen(req, timeout=30)
             result = _json.loads(resp.read())
             content = result['choices'][0]['message']['content']
@@ -1318,7 +1318,7 @@ class StockDirector:
         return signal, confidence, target_low, target_high, "", buy_score, sell_score, hold_score
     
     def _llm_decide(self, symbol: str, current: float, all_opinions: list, price_df: pd.DataFrame):
-        """分析主管(DeepSeek Pro) — 加载analysis_director.md，综合11Agent意见"""
+        """分析主管(Hy3 / Tencent TokenHub) — 加载analysis_director.md，综合11Agent意见"""
         try:
             # 加载分析主管专属system prompt
             from pathlib import Path as _Path
@@ -1358,9 +1358,9 @@ class StockDirector:
             import urllib.request, re as _re
             with open('/Users/liujingsheng/.openclaw/agents/main/agent/models.json') as f:
                 config2 = json.load(f)
-            ds = config2['providers']['deepseek']
-            api_url = ds['baseUrl'] + '/v1/chat/completions'
-            api_key = ds['apiKey']
+            tencent = config2['providers']['tencent-tokenhub']
+            api_url = tencent['baseUrl'] + '/chat/completions'
+            api_key = tencent['apiKey']
             
             messages = []
             if sys_prompt:
@@ -1368,7 +1368,7 @@ class StockDirector:
             messages.append({"role": "user", "content": prompt})
             
             data = json.dumps({
-                "model": "deepseek-v4-pro",
+                "model": "hy3-preview",
                 "messages": messages,
                 "temperature": 0.1,
                 "max_tokens": 800

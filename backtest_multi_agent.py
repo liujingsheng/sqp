@@ -30,14 +30,17 @@ MODEL_DIR = Path(__file__).parent / 'models'
 
 
 class MultiAgentBacktest:
-    def __init__(self, capital=100000):
+    def __init__(self, capital=100000, require_tower_agreement=False):
         self.capital = capital
         self.comm = 0.00025
         self.tax = 0.001
         self.slip = 0.001
-        self.buy_threshold = 0.30   # 折中阈值: 0.28太松, 0.40太紧
-        self.sell_threshold = 0.46  # P0调优: 收紧卖出 (从0.40提到0.46,减少误卖)
+        self.buy_threshold = 0.55   # 提高阈值减少假信号 (从0.30提升到0.55)
+        self.sell_threshold = 0.65  # 提高卖出阈值 (从0.46提升到0.65)
         self.trend_check_window = 20  # 买入前趋势检查: 20日收益必须>-8%才允许买入
+        self.min_holding_days = 10  # 最小持有天数，防止频繁交易
+        self.pred_interval = 10     # 预测间隔天数 (从3天改为10天)
+        self.require_tower_agreement = require_tower_agreement  # 要求塔一致性才交易
     
     def run_one(self, symbol, days=360):
         loader = DataLoader(cache_dir='data')
@@ -85,13 +88,15 @@ class MultiAgentBacktest:
         
         sig = 'HOLD'
         conf = 0.0
-        
+        last_buy_day = -999  # 记录上次买入日期
+
         start_pred_i = max(lookback, 30)
-        pred_interval = 3
+        pred_interval = self.pred_interval  # 使用类属性
         
         for i in range(start_pred_i, n):
             price = float(price_df.iloc[i]['close'])
-            
+            holding_days = (i - last_buy_day) if shares > 0 else 0
+
             if shares > 0:
                 high_price = max(high_price, price)
             
@@ -99,7 +104,7 @@ class MultiAgentBacktest:
             if (i - start_pred_i) % pred_interval == 0 or i == start_pred_i:
                 try:
                     chunk = price_df.iloc[:i+1].copy()
-                    
+
                     # 多Agent决策 - 获取主管报告 (回测用规则模式，实时预测用LLM)
                     report = manager.director.analyze(
                         symbol, seq, factor, sentiment, trans,
@@ -107,6 +112,21 @@ class MultiAgentBacktest:
                     )
                     sig = report.final_signal
                     conf = report.final_confidence
+
+                    # 塔一致性检查: 统计各塔信号
+                    if self.require_tower_agreement and hasattr(report, 'opinions'):
+                        buy_count = sum(1 for op in report.opinions if op.signal == 'BUY')
+                        sell_count = sum(1 for op in report.opinions if op.signal == 'SELL')
+                        total_agents = len(report.opinions)
+
+                        # 如果多数agent不认同最终信号，降级为HOLD
+                        if sig == 'BUY' and buy_count < total_agents * 0.4:
+                            sig = 'HOLD'
+                            conf *= 0.5
+                        elif sig == 'SELL' and sell_count < total_agents * 0.4:
+                            sig = 'HOLD'
+                            conf *= 0.5
+
                     signal_stats[sig] += 1
                     
                     # 记录agent中间结果
@@ -131,8 +151,8 @@ class MultiAgentBacktest:
                 except Exception:
                     pass
             
-            # ATR(14)动态止损: 2x ATR 从最高点回撤
-            if shares > 0 and high_price > 0:
+            # ATR(14)动态止损: 2x ATR 从最高点回撤 (遵守最小持有期)
+            if shares > 0 and high_price > 0 and holding_days >= self.min_holding_days:
                 atr_val = 0
                 if i >= 14:
                     tr_vals = []
@@ -149,8 +169,8 @@ class MultiAgentBacktest:
                     orig_shares = 0; shares = 0; entry_price = 0; high_price = 0; tp_level = 0
                     continue
             
-            # 分级止盈: +10%止盈1/3, +20%止盈1/3, +30%清仓
-            if shares > 0 and entry_price > 0:
+            # 分级止盈: +10%止盈1/3, +20%止盈1/3, +30%清仓 (遵守最小持有期)
+            if shares > 0 and entry_price > 0 and holding_days >= self.min_holding_days:
                 gain = (price - entry_price) / entry_price
                 take_action = False
                 if tp_level == 0 and gain >= 0.10:
@@ -207,6 +227,7 @@ class MultiAgentBacktest:
                         entry_price = price
                         high_price = price
                         tp_level = 0
+                        last_buy_day = i  # 记录买入日期
                         trades.append({'t': 'BUY', 'px': price, 'sh': s, 'conf': conf})
 
             # HOLD候补买入: HOLD+高置信度+价格>MA20
@@ -223,10 +244,15 @@ class MultiAgentBacktest:
                         entry_price = price
                         high_price = price
                         tp_level = 0
+                        last_buy_day = i  # 记录买入日期
                         trades.append({'t': 'BUY_HOLD', 'px': price, 'sh': s, 'conf': conf})
             
             # 卖出: SELL信号且置信度够 (直接用主管的sell_score)
-            if sig == 'SELL' and shares > 0 and report.sell_confidence >= 0.40:
+            # 检查最小持有期
+            holding_days = i - last_buy_day
+            can_sell = holding_days >= self.min_holding_days
+
+            if sig == 'SELL' and shares > 0 and report.sell_confidence >= 0.40 and can_sell:
                 rev = shares * price * (1 - self.slip - self.comm - self.tax)
                 cash += rev
                 trades.append({'t': 'SELL', 'px': price, 'sh': shares})
@@ -361,7 +387,7 @@ def main():
     
     # ===== 研发团队LLM分析 =====
     print(f'\n{"="*70}')
-    print('🔬 研发团队LLM分析 (DeepSeek Flash)')
+    print('🔬 研发团队LLM分析 (Hy3 / Tencent TokenHub)')
     print(f'{"="*70}')
     
     from multi_agent_predictor import BacktestAnalyst, ModelImprover, PredictionImprover, QuantRDDirector

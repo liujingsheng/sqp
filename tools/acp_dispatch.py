@@ -57,7 +57,7 @@ def main():
         },
         {
             "jsonrpc": "2.0", "id": 2, "method": "session/set_config_option",
-            "params": {"sessionId": "PLACEHOLDER", "configId": "model", "value": "deepseek/deepseek-v4-flash"}
+            "params": {"sessionId": "PLACEHOLDER", "configId": "model", "value": "tencent-tokenhub/hy3-preview"}
         },
         {
             "jsonrpc": "2.0", "id": 3, "method": "session/prompt",

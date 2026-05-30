@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 batch_llm_sentiment.py — 批量 LLM 情绪分析
-对 data/news_snapshots/ 中所有股票的新闻，调用 DeepSeek Flash API 进行情绪分析，
+对 data/news_snapshots/ 中所有股票的新闻，调用 Hy3 (Tencent TokenHub) API 进行情绪分析，
 结果保存到 data/llm_sentiment/{symbol}.json
 
 用法:
@@ -28,13 +28,13 @@ STOCK_POOL_PATH = PROJECT_ROOT / 'stock_pool.json'
 SNAPSHOT_DIR = PROJECT_ROOT / 'data' / 'news_snapshots'   # 新闻快照目录
 LLM_CACHE_DIR = PROJECT_ROOT / 'data' / 'llm_sentiment'   # LLM情绪缓存目录
 
-# DeepSeek 配置
-DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
-DEEPSEEK_API_KEY = "sk-7fa49837fdb14a12abd6b30e4e4f6885"
-DEEPSEEK_MODEL = "deepseek-v4-flash"
+# Tencent TokenHub (Hy3) 配置
+LLM_API_URL = "https://api.lkeap.cloud.tencent.com/plan/v3/chat/completions"
+LLM_API_KEY = "sk-tp-CRDx3ND1Lk43tAUQYywCg0g67cEEaj4jsCPOsYZGm6LhZXpg"
+LLM_MODEL = "hy3-preview"
 
 # 速率控制
-REQ_PER_SECOND = 2        # DeepSeek Flash 通常支持较高并发
+REQ_PER_SECOND = 2        # Hy3 通常支持较高并发
 BATCH_INTERVAL = 0.3      # 请求间隔（秒）
 
 
@@ -80,13 +80,13 @@ def build_analysis_prompt(title: str, content: str = '', stock_name: str = '') -
 #  LLM 调用
 # ═══════════════════════════════════════════════════════════
 
-class DeepSeekClient:
-    """DeepSeek API 客户端（自动重试、错误处理）"""
+class LLMClient:
+    """LLM API 客户端（自动重试、错误处理）"""
 
     def __init__(self):
         self.session = requests.Session()
         self.session.headers.update({
-            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+            "Authorization": f"Bearer {LLM_API_KEY}",
             "Content-Type": "application/json",
         })
         self.last_req_time = 0.0
@@ -104,7 +104,7 @@ class DeepSeekClient:
 
         prompt = build_analysis_prompt(title, content, stock_name)
         payload = {
-            "model": DEEPSEEK_MODEL,
+            "model": LLM_MODEL,
             "messages": [
                 {"role": "system", "content": SENTIMENT_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt},
@@ -115,7 +115,7 @@ class DeepSeekClient:
 
         for attempt in range(max_retries):
             try:
-                resp = self.session.post(DEEPSEEK_API_URL, json=payload, timeout=30)
+                resp = self.session.post(LLM_API_URL, json=payload, timeout=30)
                 resp.raise_for_status()
                 data = resp.json()
                 content = data['choices'][0]['message']['content'].strip()
@@ -230,7 +230,7 @@ def load_news_for_stock(code: str) -> List[Dict]:
     return []
 
 
-def analyze_stock(stock: Dict, client: DeepSeekClient, resume: bool = True, force: bool = False) -> Dict:
+def analyze_stock(stock: Dict, client: LLMClient, resume: bool = True, force: bool = False) -> Dict:
     """分析单只股票的所有新闻"""
     code = stock['symbol']
     name = stock.get('name', '')
@@ -367,7 +367,7 @@ def main():
     else:
         print("⏭  Resume模式: 跳过已有缓存的新闻")
 
-    client = DeepSeekClient()
+    client = LLMClient()
     results = {'success': 0, 'no_news': 0, 'failed': 0, 'total_analyzed': 0, 'total_skipped': 0, 'details': []}
 
     for i, stock in enumerate(pool, 1):

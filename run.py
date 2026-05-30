@@ -75,7 +75,7 @@ def cmd_status():
     print(f'  Transformer模型: {len(trans_models)}个')
     print(f'  新闻源: 东方财富+新浪+CCTV+财新+Tavily')
     print(f'  Agent: 7子Agent(短线/中线/长线/因子/情绪/Transformer/基本面)+主管+经理+辩论主席+记录员')
-    print(f'  LLM: DeepSeek Flash(辩论)+Pro(主席)+Flash(情绪/基本面)')
+    print(f'  LLM: Hy3 (Tencent TokenHub) 辩论+主席+情绪/基本面')
     
     # 最新回测结果
     bt_files = sorted([f for f in Path(__file__).parent.glob('backtest_multi_agent_*.json')], reverse=True)

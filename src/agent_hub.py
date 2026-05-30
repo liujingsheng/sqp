@@ -11,7 +11,7 @@ SQP Agent Hub - 基于OpenClaw subagent的14Agent公共频道
 通信模式:
   Round 1: 主session -> sessions_spawn × 14 (并行) -> 各返回独立分析
   Round 2: 主session -> sessions_send × 14 (串行，每人看到其他人的分析) -> 辩论回应
-  Final:   主session -> DeepSeek Pro (综合所有) -> 最终裁决
+  Final:   主session -> Hy3 (Tencent TokenHub) (综合所有) -> 最终裁决
 """
 import sys, os, json, time
 from pathlib import Path
@@ -108,7 +108,7 @@ Transformer: {trans.get('direction','?')}(prob={trans.get('prob_up',0):.2f})
         lines.append("```")
         lines.append("Round 1: Hub -> sessions_spawn × 7 (分析团队并行)")
         lines.append("Round 2: Hub -> sessions_send (每agent看到他人分析，辩论回应)")
-        lines.append("Final:  Hub -> DeepSeek Pro (主席裁决)")
+        lines.append("Final:  Hub -> Hy3 (Tencent TokenHub) (主席裁决)")
         lines.append("```")
         return '\n'.join(lines)
 
