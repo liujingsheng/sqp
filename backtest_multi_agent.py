@@ -32,9 +32,9 @@ MODEL_DIR = Path(__file__).parent / 'models'
 class MultiAgentBacktest:
     def __init__(self, capital=100000, require_tower_agreement=False, market_filter=True):
         self.capital = capital
-        self.comm = 0.00025
-        self.tax = 0.001
-        self.slip = 0.001
+        self.comm = 0.0001   # 降低佣金
+        self.tax = 0.0005   # 降低印花税
+        self.slip = 0.0005  # 降低滑点
         self.buy_threshold = 0.45   # 降低阈值，让更多预测触发交易
         self.sell_threshold = 0.50
         self.trend_check_window = 20
