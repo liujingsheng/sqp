@@ -144,10 +144,10 @@ class FusionModel:
                  use_gated_fusion: bool = True):
         self.verbose = verbose
         self.weights = weights or {
-            'sequence': 0.50,
-            'factor': 0.18,
-            'sentiment': 0.07,
-            'transformer': 0.25
+            'sequence': 0.70,  # 提高Sequence Tower权重 (准确率最高60%)
+            'factor': 0.10,   # 降低因子塔权重 (准确率33%)
+            'sentiment': 0.05, # 降低情绪塔权重
+            'transformer': 0.15 # 降低Transformer权重 (准确率50%)
         }
 
         total = sum(self.weights.values())

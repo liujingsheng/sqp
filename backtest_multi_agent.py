@@ -35,11 +35,11 @@ class MultiAgentBacktest:
         self.comm = 0.00025
         self.tax = 0.001
         self.slip = 0.001
-        self.buy_threshold = 0.65   # 高阈值，平衡质量和数量
-        self.sell_threshold = 0.70
+        self.buy_threshold = 0.45   # 降低阈值，让更多预测触发交易
+        self.sell_threshold = 0.50
         self.trend_check_window = 20
-        self.min_holding_days = 15
-        self.pred_interval = 15
+        self.min_holding_days = 5
+        self.pred_interval = 5
         self.require_tower_agreement = require_tower_agreement
         self.market_filter = market_filter
     
