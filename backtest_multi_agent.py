@@ -30,17 +30,18 @@ MODEL_DIR = Path(__file__).parent / 'models'
 
 
 class MultiAgentBacktest:
-    def __init__(self, capital=100000, require_tower_agreement=False):
+    def __init__(self, capital=100000, require_tower_agreement=False, market_filter=True):
         self.capital = capital
         self.comm = 0.00025
         self.tax = 0.001
         self.slip = 0.001
-        self.buy_threshold = 0.55   # 提高阈值减少假信号 (从0.30提升到0.55)
-        self.sell_threshold = 0.65  # 提高卖出阈值 (从0.46提升到0.65)
-        self.trend_check_window = 20  # 买入前趋势检查: 20日收益必须>-8%才允许买入
-        self.min_holding_days = 10  # 最小持有天数，防止频繁交易
-        self.pred_interval = 10     # 预测间隔天数 (从3天改为10天)
-        self.require_tower_agreement = require_tower_agreement  # 要求塔一致性才交易
+        self.buy_threshold = 0.65   # 高阈值，平衡质量和数量
+        self.sell_threshold = 0.70
+        self.trend_check_window = 20
+        self.min_holding_days = 15
+        self.pred_interval = 15
+        self.require_tower_agreement = require_tower_agreement
+        self.market_filter = market_filter
     
     def run_one(self, symbol, days=360):
         loader = DataLoader(cache_dir='data')
@@ -208,12 +209,20 @@ class MultiAgentBacktest:
             
             # MA20趋势确认: 买入前确认价格>20日均线
             price_above_ma20 = True
+            price_in_uptrend = True
             if i >= 20:
                 ma20_now = float(pd.Series(price_df.iloc[i-19:i+1]['close'].values).mean())
                 price_above_ma20 = price > ma20_now
+            if i >= 60:
+                ma60_now = float(pd.Series(price_df.iloc[i-59:i+1]['close'].values).mean())
+                price_in_uptrend = price > ma60_now  # 价格在60日线上方 = 上升趋势
 
-            # 买入: BUY信号且置信度够
-            should_buy = (sig == 'BUY')
+            # 市场状态过滤器: 只在上升趋势时买入
+            if self.market_filter and not price_in_uptrend:
+                should_buy = False  # 禁止在下降趋势买入
+            else:
+                # 买入: BUY信号且置信度够
+                should_buy = (sig == 'BUY')
             if should_buy and shares == 0 and cash > 5000 and conf >= self.buy_threshold and price_above_ma20:
                 use = cash * 0.5
                 bp = price * (1 + self.slip)
