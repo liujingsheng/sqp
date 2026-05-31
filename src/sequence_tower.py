@@ -33,38 +33,63 @@ def get_best_device():
 
 # 仅在 torch 可用时定义深度学习模型
 if TORCH_AVAILABLE:
-    class AttentionLayer(nn.Module):
-        """自注意力层 - 标准 scaled dot-product attention (P4 修复)"""
+    class MultiHeadAttentionLayer(nn.Module):
+        """多头自注意力层 - 增强版 (8头注意力)"""
 
-        def __init__(self, hidden_size: int):
+        def __init__(self, hidden_size: int, n_heads: int = 8):
             super().__init__()
+            self.hidden_size = hidden_size
+            self.n_heads = n_heads
+            self.head_dim = hidden_size // n_heads
+            assert self.head_dim * n_heads == hidden_size, "hidden_size must be divisible by n_heads"
+
             self.query = nn.Linear(hidden_size, hidden_size)
             self.key = nn.Linear(hidden_size, hidden_size)
             self.value = nn.Linear(hidden_size, hidden_size)
+            self.out_proj = nn.Linear(hidden_size, hidden_size)
             self.softmax = nn.Softmax(dim=-1)
-            self.scale = hidden_size ** 0.5
+            self.scale = self.head_dim ** 0.5
 
         def forward(self, lstm_output):
             """
             Args:
                 lstm_output: [batch, seq_len, hidden_size]
             Returns:
-                context: [batch, hidden_size] 加权上下文
-                attn_weights: [batch, seq_len] 注意力权重 (对 seq 维度平均)
+                context: [batch, hidden_size] 多头注意力加权上下文
+                attn_weights: [batch, seq_len] 平均注意力权重
             """
+            batch_size, seq_len, _ = lstm_output.shape
+
+            # 线性投影
             Q = self.query(lstm_output)  # [batch, seq_len, hidden]
             K = self.key(lstm_output)
             V = self.value(lstm_output)
 
-            # P4 修复: 标准 scaled dot-product attention
-            # 对每个 query 位置独立计算 softmax，不再先 mean 后 softmax
-            attn_scores = Q @ K.transpose(-2, -1) / self.scale  # [batch, seq_len, seq_len]
-            # 用最后一个时间步作为 query，看它对所有 key 位置的注意力
-            attn_weights = self.softmax(attn_scores[:, -1, :])  # [batch, seq_len]
+            # 重塑为多头 [batch, seq_len, n_heads, head_dim]
+            Q = Q.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)  # [batch, n_heads, seq_len, head_dim]
+            K = K.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
+            V = V.view(batch_size, seq_len, self.n_heads, self.head_dim).transpose(1, 2)
 
-            # 加权求和得到 context
-            context = (V * attn_weights.unsqueeze(-1)).sum(dim=1)  # [batch, hidden]
-            return context, attn_weights
+            # 计算注意力分数 [batch, n_heads, seq_len, seq_len]
+            attn_scores = torch.matmul(Q, K.transpose(-2, -1)) / self.scale
+
+            # Softmax
+            attn_weights = self.softmax(attn_scores)  # [batch, n_heads, seq_len, seq_len]
+
+            # 加权求和 [batch, n_heads, seq_len, head_dim]
+            context_multi = torch.matmul(attn_weights, V)
+
+            # 拼接多头 [batch, seq_len, hidden_size]
+            context_multi = context_multi.transpose(1, 2).contiguous().view(batch_size, seq_len, self.hidden_size)
+
+            # 输出投影
+            context = self.out_proj(context_multi)
+
+            # 取最后一个时间步的上下文，并平均注意力权重用于可视化
+            final_context = context[:, -1, :]  # [batch, hidden]
+            avg_attn_weights = attn_weights.mean(dim=1)[:, -1, :]  # [batch, seq_len]
+
+            return final_context, avg_attn_weights
 
 
 class SequenceTower:
@@ -73,11 +98,15 @@ class SequenceTower:
     """
 
     def __init__(self, sequence_length: int = 60, forecast_horizon: int = 5,
-                 hidden_size: int = 32, num_layers: int = 1, dropout: float = 0.5,
-                 feature_size: int = 35, use_regression: bool = True):
+                 hidden_size: int = 128, num_layers: int = 2, dropout: float = 0.3,
+                 feature_size: int = 60, use_regression: bool = True,
+                 n_attention_heads: int = 8):
         """
         Args:
-            feature_size: 特征维度
+            feature_size: 特征维度 (增强: 35→60)
+            hidden_size: 隐层维度 (增强: 32→128)
+            num_layers: LSTM层数 (增强: 1→2)
+            n_attention_heads: 注意力头数 (新增: 8头)
             use_regression: True=Huber回归预测收益率, False=二分类涨跌
         """
         self.sequence_length = sequence_length
@@ -86,6 +115,7 @@ class SequenceTower:
         self.num_layers = num_layers
         self.dropout = dropout
         self._use_regression = use_regression
+        self.n_attention_heads = n_attention_heads
 
         self.model = None
         self.device = get_best_device() if TORCH_AVAILABLE else None
@@ -461,7 +491,7 @@ class SequenceTower:
             return None
 
         class LSTMAttentionModel(nn.Module):
-            def __init__(self, input_size, hidden_size, num_layers, forecast_horizon, dropout):
+            def __init__(self, input_size, hidden_size, num_layers, forecast_horizon, dropout, n_heads=8):
                 super().__init__()
                 self.lstm = nn.LSTM(
                     input_size=input_size,
@@ -471,7 +501,7 @@ class SequenceTower:
                     bidirectional=True,  # 双向 LSTM
                     dropout=dropout if num_layers > 1 else 0
                 )
-                self.attention = AttentionLayer(hidden_size * 2)  # 双向 hidden*2
+                self.attention = MultiHeadAttentionLayer(hidden_size * 2, n_heads=n_heads)  # 双向 hidden*2, 多头注意力
                 self.dropout = nn.Dropout(dropout)
                 self.fc1 = nn.Linear(hidden_size * 2, hidden_size)
                 self.fc2 = nn.Linear(hidden_size, 1)  # 输出1个值: 回归→收益率, 分类→logit
@@ -495,7 +525,8 @@ class SequenceTower:
             hidden_size=self.hidden_size,
             num_layers=self.num_layers,
             forecast_horizon=self.forecast_horizon,
-            dropout=self.dropout
+            dropout=self.dropout,
+            n_heads=self.n_attention_heads  # 传递注意力头数
         )
         return model.to(self.device)
 
@@ -531,7 +562,7 @@ class SequenceTower:
 
                 self.layer_norm = nn.LayerNorm(hidden_size * 2)
                 self.residual_proj = nn.Linear(hidden_size * 2, hidden_size * 2)
-                self.attention = AttentionLayer(hidden_size * 2)
+                self.attention = MultiHeadAttentionLayer(hidden_size * 2, n_heads=self.n_attention_heads)
 
                 # P4: 输出层支持回归或分类
                 self.fc_in = nn.Linear(hidden_size * 2, hidden_size * 2)
@@ -845,7 +876,7 @@ class SequenceTower:
 
         return final_pred, final_conf
 
-    def train(self, df: pd.DataFrame, epochs: int = 80, batch_size: int = 32, learning_rate: float = 0.0003):
+    def train(self, df: pd.DataFrame, epochs: int = 200, batch_size: int = 32, learning_rate: float = 0.0003):
         """
         P4: 支持 Huber 回归 + 二分类双模式
 
@@ -1706,7 +1737,7 @@ if TORCH_AVAILABLE:
                     bidirectional=True,
                     dropout=dropout if num_layers > 1 else 0
                 )
-                attn = AttentionLayer(hidden_size * 2)
+                attn = MultiHeadAttentionLayer(hidden_size * 2, n_heads=self.n_attention_heads)
                 self.lstms.append(lstm)
                 self.attentions.append(attn)
 

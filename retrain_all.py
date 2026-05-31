@@ -51,9 +51,9 @@ def main():
         print('未找到股票')
         return
 
-    seq_epochs = 30 if QUICK else 80
-    trans_epochs = 20 if QUICK else 50
-    mode = '快速' if QUICK else '完整'
+    seq_epochs = 50 if QUICK else 200  # 增强: 80→200轮
+    trans_epochs = 30 if QUICK else 100  # 增强: 50→100轮
+    mode = '快速' if QUICK else '增强(128隐层/60特征/8头注意力/200轮)'
 
     print(f'全量重训 {len(codes)} 只股票 ({mode}: seq={seq_epochs}ep trans={trans_epochs}ep)')
     loader = DataLoader(cache_dir='data')
@@ -67,7 +67,7 @@ def main():
         print(f'[{i+1}/{len(codes)}] {code} ({symbol})  ETA:{eta/60:.0f}min ...', end=' ', flush=True)
 
         try:
-            df = loader.load_price_data(symbol, days=360)
+            df = loader.load_price_data(symbol, days=720)  # 增强: 360→720天数据
             if df is None or len(df) < 120:
                 print('SKIP 数据不足')
                 skip += 1
@@ -79,19 +79,21 @@ def main():
                 labels[j] = 1.0 if close[j+5] > close[j] else 0.0
             df['label_up_5d'] = labels
 
-            # Sequence
+            # Sequence (增强: 128隐层/60特征/8头注意力)
             t0 = time.time()
-            seq = SequenceTower(sequence_length=60, forecast_horizon=1, feature_size=48)
+            seq = SequenceTower(sequence_length=60, forecast_horizon=1,
+                              hidden_size=128, num_layers=2, feature_size=60,
+                              n_attention_heads=8)  # 增强配置
             seq.train(df, epochs=seq_epochs, batch_size=32, learning_rate=0.0003)
             seq.save(str(MODEL_DIR / f'{code}_sequence.pth'))
             t_seq = time.time() - t0
 
-            # Transformer
+            # Transformer (增强: 128隐层/8头注意力)
             t0 = time.time()
             trans = TransformerTowerPyTorch(
-                d_model=64, num_heads=4, num_layers=3,
-                d_ff=256, dropout=0.1,
-                sequence_length=60, forecast_horizon=5, feature_size=48
+                d_model=128, num_heads=8, num_layers=3,  # 增强: 64→128, 4→8头
+                d_ff=512, dropout=0.1,  # 增强: 256→512
+                sequence_length=60, forecast_horizon=5, feature_size=60  # 增强: 48→60特征
             )
             trans.train_model(df, epochs=trans_epochs, batch_size=32, learning_rate=0.001)
             trans.save(str(MODEL_DIR / f'transformer_pytorch_{code}.pth'))

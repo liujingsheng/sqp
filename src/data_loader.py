@@ -213,7 +213,7 @@ class DataLoader:
         data = self.fetcher.get_multiple_real_time_quotes(symbols)
         return {code: d.get('current_price', 0) for code, d in data.items()}
     
-    def load_price_data(self, symbol: str, days: int = 360, force_refresh: bool = False) -> Optional[pd.DataFrame]:
+    def load_price_data(self, symbol: str, days: int = 720, force_refresh: bool = False) -> Optional[pd.DataFrame]:
         """
         加载股票价格数据 — 优先增量更新，失败时回退到旧缓存+API拉取
 
